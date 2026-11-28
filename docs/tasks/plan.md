@@ -25,7 +25,7 @@
 
 | 일 | 에이전트 | 모델 | effort |
 |---|---|---|---|
-| 개발 | `claude` | Fable | high |
+| 개발 | `claude` | 1~5단계는 Fable `fable`, 6단계부터 Opus `opus` | high |
 | 리뷰 | `codex` | Astra `gpt-6.2-astra` | high |
 | 검증 | `cursor` | Carbon `gemini-4-carbon-high` | 모델 ID에 포함 |
 
