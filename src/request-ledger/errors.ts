@@ -119,18 +119,58 @@ export type LedgerErrorCode =
   /** 그 이유에 필요하지 않거나 이미 채운 확인을 채우려 했다. 그 확인은 `fields`에 있다 */
   | "confirmation_not_needed"
   /** 사용자의 결정이나 직접 확인이 든 사유나 닫힘을 비서가 거두거나 다시 열려 했다 */
-  | "user_decision_protected";
+  | "user_decision_protected"
+  /**
+   * 다른 요청에 합쳐진 요청의 식별자로 쓰려 했다. 합쳐진 요청에는 쓸 수 없다.
+   * 지금의 요청(끝까지 따라간 것)은 오류의 `mergedInto`에 있다
+   */
+  | "request_merged"
+  /** 가리킨 연결이 없다. 끊은 연결도 없는 연결이다 */
+  | "link_not_found"
+  /** 사용자가 만들었거나 옮긴 연결을 비서가 끊거나 옮기려 했다 */
+  | "user_link_protected"
+  /**
+   * 사용자가 끊은 기록을 비서가 그 요청에 다시 연결하게 되는 쓰기다.
+   * 새로 연결하거나, 그 요청으로 옮기거나, 그 기록이 연결된 요청을 합치는 쓰기가 그렇다
+   */
+  | "link_severed_by_user"
+  /** 사용자가 옮긴 작업을 비서가 옮기려 했다 */
+  | "user_placed_protected"
+  /**
+   * 사용자가 나눈 두 요청을 비서가 한 요청에 모으려 했거나, 사용자가 나눈 요청에서 비서가 작업이나 기록을
+   * 빼내려 했다. 어느 요청으로든 옮겨 내는 것과, 어떤 기록의 마지막 남은 연결을 끊는 것이 그렇다.
+   * 나가는 쪽 요청의 상태가 기준이고, 받는 쪽이라는 이유로는 거부하지 않는다
+   */
+  | "user_split_protected"
+  /**
+   * 사용자가 합친 요청을 비서가 나누려 했거나, 그 요청에서 비서가 작업이나 기록을 빼내려 했다.
+   * 어느 요청으로든 옮겨 내는 것과, 어떤 기록의 마지막 남은 연결을 끊는 것이 그렇다.
+   * 나가는 쪽 요청의 상태가 기준이고, 받는 쪽이라는 이유로는 거부하지 않는다
+   */
+  | "user_merged_protected"
+  /** 합치려는 두 요청 양쪽에 사용자 지정이 걸려 있고 값이 다르다. 그 값은 `fields`에 있다 */
+  | "user_set_conflict"
+  /** 옮기려는 작업과 남는 작업 사이에 선후 관계가 있다. 선후 관계를 지우거나 함께 옮긴다 */
+  | "dependency_blocks_move";
 
 /** 계약을 어긴 호출에 던지는 오류. 거부된 쓰기는 아무것도 바꾸지 않는다. */
 export class LedgerError extends Error {
   readonly code: LedgerErrorCode;
   /** 한 쓰기에 든 값 가운데 규칙에 어긋난 값의 이름. 값 때문에 거부된 것이 아니면 비어 있다. */
   readonly fields: readonly string[];
+  /** `request_merged` 오류이면 그 요청이 합쳐져 들어간 지금의 요청. 그 밖의 오류에는 없다(null). */
+  readonly mergedInto: string | null;
 
-  constructor(code: LedgerErrorCode, message: string, fields: readonly string[] = []) {
+  constructor(
+    code: LedgerErrorCode,
+    message: string,
+    fields: readonly string[] = [],
+    mergedInto: string | null = null,
+  ) {
     super(message);
     this.name = "LedgerError";
     this.code = code;
     this.fields = [...fields];
+    this.mergedInto = mergedInto;
   }
 }

@@ -139,6 +139,8 @@ export type TaskView = {
   readonly turn: Party | null;
   /** 사용자가 정한 차례와 정한 시각. 정하지 않았으면 null. */
   readonly userTurn: UserTurn | null;
+  /** 사용자가 이 요청으로 옮긴 작업인지. 사용자가 합치거나 나누면서 옮긴 작업도 그렇다. 비서가 옮길 수 없다. */
+  readonly userPlaced: boolean;
 };
 
 /** 걸려 있는 보류 하나. */
@@ -247,6 +249,26 @@ export type RequestView = {
   readonly order: number | null;
   /** 진척. 지금 어디까지 왔는지. */
   readonly progress: string | null;
+  /**
+   * 이 요청에 합쳐진 요청들. 합쳐진 요청에 또 합쳐진 요청도 든다. 등록한 순서다.
+   * 이 식별자들로 조회해도 이 요청이 나오고, 이 식별자들로 부른 쓰기는 거부된다.
+   */
+  readonly mergedFrom: readonly string[];
+  /**
+   * 사용자가 다른 요청을 이 요청에 합쳤는지. 그런 요청은 비서가 나눌 수 없다.
+   * 이 요청에서 나가는 것도 막힌다. 비서는 이 요청의 작업과 기록을 어느 요청으로든 옮겨 낼 수 없고,
+   * 어떤 기록의 마지막 남은 연결을 끊을 수도 없다. 이 요청으로 옮겨 오는 것은 이 표시 때문에 거부되지 않는다.
+   */
+  readonly userMerged: boolean;
+  /**
+   * 사용자가 이 요청과 나눈 요청들. 비서는 이 요청들을 이 요청과 한 요청에 모을 수 없다.
+   * 하나라도 있으면 이 요청에서 나가는 것도 막힌다. 비서는 이 요청의 작업과 기록을 어느 요청으로든
+   * (나눈 상대가 아닌 요청으로도) 옮겨 낼 수 없고, 어떤 기록의 마지막 남은 연결을 끊을 수도 없다.
+   * 나가는 쪽 요청의 상태가 기준이어서, 이 요청으로 옮겨 오는 것은 이 표시 때문에 거부되지 않는다.
+   */
+  readonly userSplitFrom: readonly string[];
+  /** 사용자가 이 요청에서 끊은 기록들. 비서는 이 기록들을 이 요청에 어느 역할로도 새로 연결할 수 없다. */
+  readonly severedRecordIds: readonly string[];
   /** 요청의 상태. 접수와 진행 중은 작업과 끝내기로 한 사유에서 계산한 값이다. */
   readonly state: RequestState;
   /** 끝내기로 한 사유. 끝내기로 정하지 않았거나 닫힌 요청이면 null. */
@@ -416,6 +438,7 @@ function taskView(
     display: standing.display,
     turn: standing.turn,
     userTurn: readUserTurn(row),
+    userPlaced: row.user_placed === 1,
   };
 }
 
@@ -442,13 +465,23 @@ export function openItemView(item: Row): OpenItemView {
   };
 }
 
+/** 그 요청과, 그 요청으로 합쳐진 요청들. 합쳐진 요청에 또 합쳐진 요청도 든다. */
+const WITH_MERGED = `
+  WITH RECURSIVE merged (id) AS (
+    SELECT ?1
+    UNION
+    SELECT requests.id FROM requests JOIN merged ON requests.merged_into = merged.id
+  )
+  SELECT id FROM merged`;
+
 /**
- * 요청의 변경 이력을 고르는 조건. 그 요청에 속해 있을 때 남은 건과,
+ * 요청의 변경 이력을 고르는 조건. 그 요청이나 그 요청으로 합쳐진 요청에 속해 있을 때 남은 건과,
  * 지금 그 요청에 있는 것(작업, 연결, 보류, 확인할 사항, 알릴 일, 준비 자료)을 대상으로 한 건이다.
  * 푼 보류처럼 지운 것의 이력은 그 요청에 속해 있을 때 남은 건으로 나온다.
+ * 다른 요청에서 여러 번 옮겨 온 것의 예전 이력은 대상의 식별자로 찾는다.
  */
 const REQUEST_CHANGES = `
-  request_id = ?1
+  request_id IN (${WITH_MERGED})
   OR (target_kind = 'task' AND target_id IN (SELECT id FROM tasks WHERE request_id = ?1))
   OR (target_kind = 'link' AND target_id IN (SELECT id FROM links WHERE request_id = ?1))
   OR (target_kind = 'hold' AND target_id IN (SELECT id FROM holds WHERE request_id = ?1))
@@ -481,7 +514,22 @@ function citedRevisions(db: LedgerDb, changes: readonly Change[]): CitedRevision
 }
 
 /**
- * 요청 하나를 돌려준다. 없는 요청이면 `request_not_found` 오류다.
+ * 그 식별자의 요청이 지금 어느 요청인지. 다른 요청에 합쳐진 요청이면 합쳐져 들어간 요청을 끝까지 따라간다.
+ * 없는 요청이면 undefined다. 조회만 따라가고, 합쳐진 요청의 식별자로 부른 쓰기는 거부한다.
+ */
+export function currentRequestRow(db: LedgerDb, requestId: string): Row | undefined {
+  const find = db.prepare("SELECT * FROM requests WHERE id = ?");
+  let row = find.get(requestId);
+  // 합칠 때는 합쳐지지 않은 요청에만 합치므로 따라가다 자기에게 돌아오지 않는다.
+  while (typeof row?.merged_into === "string") {
+    row = find.get(row.merged_into);
+  }
+  return row;
+}
+
+/**
+ * 요청 하나를 돌려준다. 없는 요청이면 `request_not_found` 오류다. 다른 요청에 합쳐진 요청을 찾으면
+ * 합쳐져 들어간 요청이 나온다.
  * 조회 한 번은 한 시점의 값과 변경 이력을 돌려준다. 조회하는 사이에 다른 프로세스가 쓴 것이 섞이지 않는다.
  */
 export function getRequest(db: LedgerDb, requestId: string): RequestView {
@@ -489,11 +537,12 @@ export function getRequest(db: LedgerDb, requestId: string): RequestView {
 }
 
 function readRequest(db: LedgerDb, requestId: string): RequestView {
-  const id = requiredText(requestId, "requestId");
-  const row = db.prepare("SELECT * FROM requests WHERE id = ?").get(id);
+  const asked = requiredText(requestId, "requestId");
+  const row = currentRequestRow(db, asked);
   if (row === undefined) {
-    throw new LedgerError("request_not_found", `요청이 없다 (${id})`);
+    throw new LedgerError("request_not_found", `요청이 없다 (${asked})`);
   }
+  const id = String(row.id);
   const all = (sql: string): Row[] => db.prepare(sql).all(id);
   const links = all("SELECT * FROM links WHERE request_id = ? ORDER BY rowid");
   const recordIds = [...new Set(links.map((link) => String(link.record_id)))];
@@ -513,6 +562,22 @@ function readRequest(db: LedgerDb, requestId: string): RequestView {
     importance: valueView(row, "importance"),
     order: typeof row.user_order === "number" ? row.user_order : null,
     progress: nullableText(row.progress),
+    mergedFrom: db
+      .prepare(
+        `SELECT id FROM requests WHERE id <> ?1 AND id IN (${WITH_MERGED}) ORDER BY created_seq`,
+      )
+      .all(id)
+      .map((merged) => String(merged.id)),
+    userMerged: row.user_merged === 1,
+    userSplitFrom: all(
+      `SELECT CASE WHEN request_id = ?1 THEN other_request_id ELSE request_id END AS other
+         FROM user_splits
+        WHERE request_id = ?1 OR other_request_id = ?1
+        ORDER BY rowid`,
+    ).map((split) => String(split.other)),
+    severedRecordIds: all(
+      "SELECT record_id FROM severed_links WHERE request_id = ? ORDER BY rowid",
+    ).map((severed) => String(severed.record_id)),
     state: standing.state,
     ...closingViews(db, rows),
     turn: standing.turn,

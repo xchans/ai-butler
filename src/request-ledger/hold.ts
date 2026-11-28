@@ -31,13 +31,60 @@ export type ReleaseHoldInput = WriteGrounds & {
 };
 
 /** 변경 이력에 적는 보류 한 줄의 내용. */
-function holdSnapshot(row: Row): JsonValue {
+export function holdSnapshot(row: Row): { [key: string]: JsonValue } {
   return {
     requestId: String(row.request_id),
     taskId: (row.task_id as string | null) ?? null,
     resumeCondition: (row.resume_condition as string | null) ?? null,
     placedAt: String(row.placed_at),
   };
+}
+
+/** 그 요청에 건 보류들. 작업을 가리키지 않는 보류다. 건 순서다. */
+export function requestHolds(scope: WriteScope, requestId: string): Row[] {
+  return scope.all(
+    "SELECT * FROM holds WHERE request_id = ? AND task_id IS NULL ORDER BY rowid",
+    requestId,
+  );
+}
+
+/**
+ * 요청에 건 보류를, 그 요청에서 다른 요청으로 옮겨 가는 작업이 물려받는다. 그 작업의 보류로 새 줄을 만들고
+ * 재개 조건과 건 시각은 원래 보류의 것을 그대로 옮긴다. 물려받은 시각으로 바꾸지 않으므로, 비서가 풀 때의 근거는
+ * 원래 건 시각과 비교한다. 원래 요청의 보류를 풀어도 이 보류는 남는다.
+ * 어느 보류에서 왔는지는 변경 이력의 새 값에 원래 보류의 식별자로 남긴다.
+ */
+export function inheritHold(
+  scope: WriteScope,
+  hold: Row,
+  taskId: string,
+  toRequestId: string,
+): string {
+  const id = scope.newId();
+  const resumeCondition = (hold.resume_condition as string | null) ?? null;
+  const placedAt = String(hold.placed_at);
+  scope.run(
+    `INSERT INTO holds (id, request_id, task_id, resume_condition, placed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    id,
+    toRequestId,
+    taskId,
+    resumeCondition,
+    placedAt,
+  );
+  scope.record({
+    target: { kind: "hold", id },
+    requestId: toRequestId,
+    before: null,
+    after: {
+      requestId: toRequestId,
+      taskId,
+      resumeCondition,
+      placedAt,
+      inheritedFrom: String(hold.id),
+    },
+  });
+  return id;
 }
 
 /** 보류를 건다. 보류는 사용자의 지시다. 비서는 걸 수 없다. */

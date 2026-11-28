@@ -86,6 +86,7 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       display: "actionable",
       turn: minsu,
       userTurn: null,
+      userPlaced: false,
     },
     {
       id: change.id,
@@ -102,6 +103,7 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       display: "predecessor_pending",
       turn: null,
       userTurn: null,
+      userPlaced: false,
     },
     {
       id: reply.id,
@@ -117,6 +119,7 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       display: "predecessor_pending",
       turn: null,
       userTurn: null,
+      userPlaced: false,
     },
   ]);
   // 작업을 더한 것이 요청의 변경 이력에 작업을 대상으로 남는다.

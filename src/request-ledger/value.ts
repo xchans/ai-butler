@@ -284,3 +284,41 @@ export function assistantWrites(
     },
   };
 }
+
+/** 합칠 때 값 하나를 어느 요청의 것으로 할지. */
+export type MergedValue =
+  /** A의 것을 쓴다. 아무 컬럼도 바꾸지 않는다. */
+  | "keep"
+  /** B의 값을 정한 주체, 사용자 지정이 걸린 시각, 마지막으로 반영된 근거 판본의 시각과 함께 가져온다. */
+  | "take"
+  /** 양쪽 모두 사용자 지정이 걸려 있고 값이 다르다. 사용자가 합치면 A의 것을 쓰고, 비서의 합치기는 거부한다. */
+  | "conflict";
+
+/**
+ * B를 A에 합칠 때 요청 단위의 값 하나를 고르는 규칙.
+ * - A에 사용자 지정이 걸려 있으면 A의 것이다. 값이 비어 있어도 그렇다. 사용자가 비워 둔 값이기 때문이다.
+ *   B에도 사용자 지정이 걸려 있고 값이 다르면 부딪친다.
+ * - A에 사용자 지정이 없고 B에 걸려 있으면 B의 것을 가져온다.
+ * - 둘 다 사용자 지정이 없으면 A의 것이고, A의 값이 비어 있을 때만 B의 것을 가져온다.
+ *   B의 값도 비어 있으면 B의 빈 값에 반영된 근거의 시각을 잃지 않게 그 묶음을 가져온다. 다만 A의 빈 값에
+ *   반영된 근거가 더 늦으면 A의 것을 둔다. 어느 쪽이든 더 늦은 근거의 시각이 남는다.
+ * 사용자 지정을 푼 값은 사용자 지정이 없는 값으로 본다.
+ */
+export function mergedValue(name: RequestValueName, a: ValueState, b: ValueState): MergedValue {
+  if (a.userSetAt !== null) {
+    return b.userSetAt !== null && !sameValue(name, a.value, b.value) ? "conflict" : "keep";
+  }
+  if (b.userSetAt !== null) {
+    return "take";
+  }
+  if (a.value !== null) {
+    return "keep";
+  }
+  if (b.value !== null) {
+    return "take";
+  }
+  // 둘 다 비어 있고 사용자 지정도 없다. 달라질 수 있는 것은 빈 값에 반영된 근거의 시각뿐이다.
+  return b.evidenceAt !== null && (a.evidenceAt === null || b.evidenceAt > a.evidenceAt)
+    ? "take"
+    : "keep";
+}

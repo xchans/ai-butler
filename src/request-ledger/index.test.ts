@@ -139,6 +139,9 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
     "listRequests",
     "markNoticeDelivered",
     "markNoticeSeen",
+    "mergeRequests",
+    "moveRecord",
+    "moveTask",
     "placeHold",
     "raiseOpenItem",
     "releaseHold",
@@ -151,6 +154,8 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
     "setPriority",
     "setProgress",
     "setTurn",
+    "splitRequest",
+    "unlinkRecord",
     "updateRequest",
     "updateTask",
   ]);

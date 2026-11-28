@@ -133,7 +133,7 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
        VALUES ('task-1', 'request-none', '2026-03-02T09:00:00.000000Z', 1, '작업', 1, 'todo')`,
     ),
   );
-  // 묶음, 맡긴 일의 테이블은 그 작업에서 만든다.
+  // 맡긴 일의 테이블은 그 작업에서 만든다.
   assert.deepEqual(
     tableNames(path).filter((name) => name !== "sqlite_sequence"),
     [
@@ -148,8 +148,10 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
       "records",
       "requests",
       "revisions",
+      "severed_links",
       "task_dependencies",
       "tasks",
+      "user_splits",
     ],
   );
 });
@@ -1133,6 +1135,27 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
           ledger.replaceMaterial(triage, { materialId: material.id, content: "올린 뒤의 내용" }),
       ],
       ["setProgress", () => ledger.setProgress(triage, { requestId, progress: "조사 중" })],
+      // 묶음을 바꾸는 쓰기. 가리킨 연결이나 요청이 없어도, 버전이 다르면 쓰기를 시작하는 자리에서 거부된다.
+      [
+        "moveRecord",
+        () => ledger.moveRecord(user, { linkId: "link-none", toRequestId: requestId }),
+      ],
+      ["unlinkRecord", () => ledger.unlinkRecord(user, { linkId: "link-none" })],
+      [
+        "mergeRequests",
+        () =>
+          ledger.mergeRequests(user, { fromRequestId: "request-none", intoRequestId: requestId }),
+      ],
+      [
+        "splitRequest",
+        () =>
+          ledger.splitRequest(user, {
+            requestId,
+            taskIds: [taskId],
+            stated: { title: "올린 뒤에 나눈 요청" },
+          }),
+      ],
+      ["moveTask", () => ledger.moveTask(user, { taskId, toRequestId: "request-none" })],
     ];
     // 이 표는 원장의 공개 쓰기를 빠짐없이 담는다. 쓰기가 늘면 여기서 드러난다.
     const reads = ["getRequest", "listRequests", "changesSince", "listNotices", "close"];

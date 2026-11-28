@@ -1,4 +1,6 @@
 // 확인할 사항. 요청이나 작업에 달린 미결 사항이고, 비서가 남기고 사용자가 답해 푼다.
+
+import { flushLinkNotes, type LinkNotes, newLinkNotes } from "./bundle.ts";
 import { checkedReason, type WriteScope } from "./changes.ts";
 import {
   type CloseRequestInput,
@@ -20,7 +22,16 @@ import { LedgerError } from "./errors.ts";
 import { type PlaceHoldInput, placeHold, type ReleaseHoldInput, releaseHold } from "./hold.ts";
 import { checkedFields, distinctTexts, everyItem, oneOf, requiredText } from "./input.ts";
 import {
+  type LinkRecordInput,
+  linkRecord,
+  type MoveRecordInput,
+  moveRecord,
+  type UnlinkRecordInput,
+  unlinkRecord,
+} from "./link.ts";
+import {
   existingHold,
+  existingLink,
   existingOpenItem,
   existingRequest,
   existingTask,
@@ -68,7 +79,8 @@ export type RaiseOpenItemResult = { readonly id: string };
 /**
  * 답에 따라 함께 바꾸는 값. 답과 한 트랜잭션으로 저장하고, 변경 이력에는 그 값을 쓰는 함수의 이름으로 남으며
  * 그 답이 근거로 붙는다. 요청의 값과 작업의 값, 완료와 취소, 보류 걸고 풀기, 차례 정하고 지우기, 처리 순서,
- * 닫는 데 쓰는 쓰기와 계속하라는 지시다. 답으로 채운 닫힘의 확인은 사용자 확인으로 남는다.
+ * 닫는 데 쓰는 쓰기와 계속하라는 지시, 기록을 연결하고 옮기고 끊기다. 요청을 합치고 나누는 쓰기와 작업을
+ * 다른 요청으로 옮기는 쓰기는 들지 않는다. 답으로 채운 닫힘의 확인은 사용자 확인으로 남는다.
  * 답으로 채워지는 것은 근거를 따로 달지 않은 확인과 그 답을 직접 단 확인이고, 자기 판본을 단 확인은 그 판본으로 채운 것이다.
  */
 export type FollowUpWrite =
@@ -87,7 +99,10 @@ export type FollowUpWrite =
   | { readonly action: "clearEnding"; readonly input: Reasoned<ClearEndingInput> }
   | { readonly action: "closeRequest"; readonly input: Reasoned<CloseRequestInput> }
   | { readonly action: "reopenRequest"; readonly input: Reasoned<ReopenRequestInput> }
-  | { readonly action: "setContinue"; readonly input: Reasoned<SetContinueInput> };
+  | { readonly action: "setContinue"; readonly input: Reasoned<SetContinueInput> }
+  | { readonly action: "linkRecord"; readonly input: Reasoned<LinkRecordInput> }
+  | { readonly action: "moveRecord"; readonly input: Reasoned<MoveRecordInput> }
+  | { readonly action: "unlinkRecord"; readonly input: Reasoned<UnlinkRecordInput> };
 
 export type ResolveOpenItemInput = {
   readonly openItemId: string;
@@ -174,13 +189,17 @@ type FollowUpInput = Record<string, unknown>;
 
 /** 함께 바꾸는 쓰기 하나가 쓰는 대상. 종류와 식별자로 가린다. */
 type FollowUpTarget = {
-  /** 대상의 종류. 요청과 작업, 보류는 식별자를 따로 쓰므로 식별자 문자열이 같아도 종류가 다르면 다른 대상이다. */
-  readonly kind: "request" | "task" | "hold";
+  /**
+   * 대상의 종류. 요청과 작업, 보류, 연결은 식별자를 따로 쓰므로 식별자 문자열이 같아도 종류가 다르면 다른 대상이다.
+   * `connection`은 새로 만드는 연결이다. 아직 식별자가 없어 기록, 요청, 작업, 역할로 가린다.
+   */
+  readonly kind: "request" | "task" | "hold" | "link" | "connection";
   readonly id: string;
 };
 
 type FollowUp = {
-  readonly write: (scope: WriteScope, input: never) => unknown;
+  /** 그 값을 쓰는 함수. 기록을 연결하고 옮기고 끊는 쓰기는 요청의 건에 적을 것을 `notes`에 모은다. */
+  readonly write: (scope: WriteScope, input: never, notes: LinkNotes) => unknown;
   /**
    * 인자가 가리키는 대상. 한 대상에 같은 쓰기를 두 번 넣었는지 가리는 데 쓴다.
    * 식별자의 형태를 먼저 검사해 문자열로 얻는다. 문자열이 아니거나 빈 식별자는 직접 부를 때처럼 `invalid_argument`다.
@@ -191,6 +210,11 @@ type FollowUp = {
    * 대상이 속한 요청들. 모두 그 확인할 사항이 달린 요청이어야 한다. 없는 대상이면 그 대상의 오류를 던진다.
    */
   readonly requestIds: (scope: WriteScope, input: FollowUpInput) => string[];
+  /**
+   * 두 요청에 걸친 쓰기이면 true. 그 요청들 가운데 하나가 그 확인할 사항이 달린 요청이면 받는다.
+   * 기록을 옮기는 쓰기가 그렇다. 그 요청의 기록을 옮겨 내는 것과 그 요청으로 옮겨 오는 것을 모두 받는다.
+   */
+  readonly acrossRequests?: true;
 };
 
 function requestTarget(input: FollowUpInput): FollowUpTarget {
@@ -199,6 +223,10 @@ function requestTarget(input: FollowUpInput): FollowUpTarget {
 
 function taskTarget(input: FollowUpInput): FollowUpTarget {
   return { kind: "task", id: requiredText(input.taskId, "taskId") };
+}
+
+function linkTarget(input: FollowUpInput): FollowUpTarget {
+  return { kind: "link", id: requiredText(input.linkId, "linkId") };
 }
 
 function requestOf(scope: WriteScope, input: FollowUpInput): string[] {
@@ -253,6 +281,36 @@ const FOLLOW_UPS: Record<FollowUpWrite["action"], FollowUp> = {
   closeRequest: onRequest(closeRequest),
   reopenRequest: onRequest(reopenRequest),
   setContinue: onTask(setContinue),
+  // 기록을 연결하는 대상은 새로 만드는 연결이다. 그 요청에 연결하는 것만 받는다.
+  linkRecord: {
+    write: linkRecord,
+    target: (input) => ({
+      kind: "connection",
+      id: JSON.stringify([
+        requiredText(input.recordId, "recordId"),
+        requiredText(input.requestId, "requestId"),
+        input.taskId ?? null,
+        input.role ?? null,
+      ]),
+    }),
+    requestIds: requestOf,
+  },
+  // 기록을 옮기는 대상은 그 연결이다. 연결이 지금 속한 요청과 옮겨 갈 요청 가운데 하나가 그 요청이어야 한다.
+  moveRecord: {
+    write: moveRecord,
+    target: linkTarget,
+    requestIds: (scope, input) => [
+      String(existingLink(scope, input.linkId).request_id),
+      String(existingRequest(scope, input.toRequestId).id),
+    ],
+    acrossRequests: true,
+  },
+  // 연결을 끊는 대상은 그 연결이다. 그 요청의 연결만 끊는다.
+  unlinkRecord: {
+    write: unlinkRecord,
+    target: linkTarget,
+    requestIds: (scope, input) => [String(existingLink(scope, input.linkId).request_id)],
+  },
 };
 
 /**
@@ -295,6 +353,9 @@ export function resolveOpenItem(scope: WriteScope, input: ResolveOpenItemInput):
   });
   // 한 쓰기 안에서 대상과 쓰기 이름이 같은 변경 이력은 하나뿐이어야, 어느 쓰기에 단 근거인지 가릴 수 있다.
   const written = new Set<string>();
+  // 기록 여럿을 연결하고 옮기고 끊어도 한 요청에 같은 쓰기 이름의 건은 하나다. 답 전체의 것을 모아 마지막에 남긴다.
+  const notes = newLinkNotes();
+  const answered: EvidenceRef = { kind: "answer", openItemId };
   for (const followUp of followUps) {
     const { action, input: followUpInput } = checkedFields(followUp, "함께 바꾸는 값", [
       "action",
@@ -324,17 +385,25 @@ export function resolveOpenItem(scope: WriteScope, input: ResolveOpenItemInput):
       );
     }
     written.add(key);
-    if (followUpWrite.requestIds(scope, rest).some((id) => id !== requestId)) {
+    const touched = followUpWrite.requestIds(scope, rest);
+    const inRequest = followUpWrite.acrossRequests
+      ? touched.includes(requestId)
+      : touched.every((id) => id === requestId);
+    if (!inRequest) {
       throw new LedgerError(
         "change_outside_request",
-        "답하면서 함께 바꿀 수 있는 것은 그 확인할 사항이 달린 요청과 그 요청의 작업뿐이다",
+        "답하면서 함께 바꿀 수 있는 것은 그 확인할 사항이 달린 요청과 그 요청의 작업뿐이다. 기록은 그 요청에서 옮겨 내거나 그 요청으로 옮겨 올 수 있다",
       );
     }
     // 그 답은 그 쓰기가 남기는 변경 이력에 근거로 붙는다. 호출한 쪽이 단 근거는 그대로 넘긴다.
     // 쓰기마다의 권한과 근거 검사는 그 쓰기가 한다.
-    (followUpWrite.write as (scope: WriteScope, input: unknown) => unknown)(
-      scopeFor(scope, name, checkedReason(reason), { kind: "answer", openItemId }),
+    (followUpWrite.write as (scope: WriteScope, input: unknown, notes: LinkNotes) => unknown)(
+      scopeFor(scope, name, checkedReason(reason), answered),
       given === undefined ? rest : { ...rest, evidence: given },
+      notes,
     );
   }
+  flushLinkNotes(scope, notes, (action, reason) =>
+    scopeFor(scope, action as FollowUpWrite["action"], reason, answered),
+  );
 }

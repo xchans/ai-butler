@@ -182,9 +182,12 @@ export function listRequests(db: LedgerDb, filter: ListRequestsFilter = {}): Req
     : closedReason === undefined
       ? "closed_reason IS NOT NULL"
       : "closed_reason = ?";
+  // 다른 요청에 합쳐진 요청은 목록에 나오지 않는다. 합쳐져 들어간 요청이 나온다.
   return inReadTransaction(db, () =>
     db
-      .prepare(`SELECT * FROM requests WHERE ${where} ORDER BY ${LIST_ORDER}`)
+      .prepare(
+        `SELECT * FROM requests WHERE merged_into IS NULL AND ${where} ORDER BY ${LIST_ORDER}`,
+      )
       .all(...(closedReason === undefined ? [] : [closedReason]))
       .map((row) => summary(db, row))
       .filter(

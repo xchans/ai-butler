@@ -29,7 +29,16 @@ import {
   type ReleaseHoldInput,
   releaseHold,
 } from "./hold.ts";
-import { type LinkRecordInput, type LinkRecordResult, linkRecord } from "./link.ts";
+import {
+  type LinkRecordInput,
+  type LinkRecordResult,
+  linkRecord,
+  type MoveRecordInput,
+  type MoveRecordResult,
+  moveRecord,
+  type UnlinkRecordInput,
+  unlinkRecord,
+} from "./link.ts";
 import { type ListRequestsFilter, listRequests, type RequestSummary } from "./list.ts";
 import {
   type AttachMaterialInput,
@@ -38,6 +47,7 @@ import {
   type ReplaceMaterialInput,
   replaceMaterial,
 } from "./material.ts";
+import { type MergeRequestsInput, mergeRequests } from "./merge.ts";
 import {
   type AddNoticeInput,
   type AddNoticeResult,
@@ -69,6 +79,13 @@ import {
   type UpdateRequestInput,
   updateRequest,
 } from "./request.ts";
+import {
+  type MoveTaskInput,
+  moveTask,
+  type SplitRequestInput,
+  type SplitRequestResult,
+  splitRequest,
+} from "./split.ts";
 import {
   type AddTaskInput,
   type AddTaskResult,
@@ -124,13 +141,21 @@ export type {
   ValueView,
 } from "./get-request.ts";
 export type { PlaceHoldInput, PlaceHoldResult, ReleaseHoldInput } from "./hold.ts";
-export type { LinkRecordInput, LinkRecordResult, LinkRole } from "./link.ts";
+export type {
+  LinkRecordInput,
+  LinkRecordResult,
+  LinkRole,
+  MoveRecordInput,
+  MoveRecordResult,
+  UnlinkRecordInput,
+} from "./link.ts";
 export type { ListRequestsFilter, RequestSummary, TaskSummary } from "./list.ts";
 export type {
   AttachMaterialInput,
   AttachMaterialResult,
   ReplaceMaterialInput,
 } from "./material.ts";
+export type { MergeRequestsInput } from "./merge.ts";
 export type {
   AddNoticeInput,
   AddNoticeResult,
@@ -159,6 +184,7 @@ export type {
   UpdateRequestInput,
   WriteGrounds,
 } from "./request.ts";
+export type { MoveTaskInput, SplitRequestInput, SplitRequestResult } from "./split.ts";
 export type { RequestState } from "./status.ts";
 export type {
   AddTaskInput,
@@ -220,10 +246,21 @@ export type Ledger = {
   setPriority(actor: Actor, input: Scoped<SetPriorityInput>): void;
   /** 처리 순서를 정하거나 지운다. 사용자만 쓴다. */
   setOrder(actor: Actor, input: Scoped<SetOrderInput>): void;
+  /**
+   * 한 요청을 다른 요청에 합친다. 합쳐 넣은 요청의 작업과 거기 딸린 것이 모두 옮겨지고, 요청 단위의 값은
+   * 합쳐 들어간 요청의 것을 쓴다. 합쳐 넣은 요청은 목록에서 빠지고, 조회하면 합쳐 들어간 요청이 나온다.
+   */
+  mergeRequests(actor: Actor, input: Scoped<MergeRequestsInput>): void;
+  /** 요청에서 고른 작업과 연결을 새 요청으로 옮긴다. 새 요청의 제목과 약속한 결과는 나눌 때 정한다. */
+  splitRequest(actor: Actor, input: Scoped<SplitRequestInput>): SplitRequestResult;
   /** 원본을 읽은 내용을 판본으로 더한다. 처음 보는 원본이면 기록도 만든다. */
   addRevision(actor: Actor, input: Scoped<AddRevisionInput>): AddRevisionResult;
   /** 기록을 요청(필요하면 그 요청의 작업)에 연결한다. */
   linkRecord(actor: Actor, input: Scoped<LinkRecordInput>): LinkRecordResult;
+  /** 연결을 다른 요청(이나 다른 작업)으로 옮긴다. 사용자가 옮긴 연결은 사용자가 정한 것으로 표시한다. */
+  moveRecord(actor: Actor, input: Scoped<MoveRecordInput>): MoveRecordResult;
+  /** 연결을 끊는다. 사용자가 끊은 기록은 비서가 그 요청에 다시 연결할 수 없다. */
+  unlinkRecord(actor: Actor, input: Scoped<UnlinkRecordInput>): void;
   /** 요청에 작업을 더한다. */
   addTask(actor: Actor, input: Scoped<AddTaskInput>): AddTaskResult;
   /** 작업의 값을 쓴다. 완료나 취소인 작업을 되돌릴 때도 쓴다. */
@@ -232,6 +269,8 @@ export type Ledger = {
   completeTask(actor: Actor, input: Scoped<CompleteTaskInput>): void;
   /** 작업을 취소로 표시한다. 비서는 사유를 적어야 한다. */
   cancelTask(actor: Actor, input: Scoped<CancelTaskInput>): void;
+  /** 작업 하나를 다른 요청으로 옮긴다. 그 작업을 가리키는 것이 함께 가고, 떠나는 요청의 보류를 물려받는다. */
+  moveTask(actor: Actor, input: Scoped<MoveTaskInput>): void;
   /** 끝내기로 정한 요청의 작업에 계속하라는 지시를 걸거나 푼다. 사용자만 쓴다. */
   setContinue(actor: Actor, input: Scoped<SetContinueInput>): void;
   /** 작업의 차례를 정한다. 사용자만 정한다. 담당과 상태는 그대로다. */
@@ -334,12 +373,17 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     updateRequest: writer("updateRequest", updateRequest),
     setPriority: writer("setPriority", setPriority),
     setOrder: writer("setOrder", setOrder),
+    mergeRequests: writer("mergeRequests", mergeRequests),
+    splitRequest: writer("splitRequest", splitRequest),
     addRevision: writer("addRevision", addRevision),
     linkRecord: writer("linkRecord", linkRecord),
+    moveRecord: writer("moveRecord", moveRecord),
+    unlinkRecord: writer("unlinkRecord", unlinkRecord),
     addTask: writer("addTask", addTask),
     updateTask: writer("updateTask", updateTask),
     completeTask: writer("completeTask", completeTask),
     cancelTask: writer("cancelTask", cancelTask),
+    moveTask: writer("moveTask", moveTask),
     setContinue: writer("setContinue", setContinue),
     setTurn: writer("setTurn", setTurn),
     clearTurn: writer("clearTurn", clearTurn),

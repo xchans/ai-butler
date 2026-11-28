@@ -1,4 +1,6 @@
 // 요청을 등록하고 요청의 값을 쓴다. 값마다 정한 주체와 사용자 지정을 함께 저장한다.
+
+import { newLinkNotes } from "./bundle.ts";
 import type { WriteScope } from "./changes.ts";
 import { LedgerError } from "./errors.ts";
 import { type CheckedEvidence, checkedEvidence, evidenceJson } from "./evidence.ts";
@@ -102,26 +104,23 @@ const NAMES_IN_KOREAN: Record<RequestValueName, string> = {
 };
 
 /**
- * 요청을 등록한다. 사용자가 명시한 값과 비서가 정한 값을 함께 받아, 사용자가 명시한 값에만 사용자 지정을 건다.
- * 제목은 비워 둘 수 없고, 나머지 값은 정해지지 않았으면 비워 둘 수 있다.
+ * 요청을 등록하거나 나누면서 받은 값들의 처음 상태. 사용자가 명시한 값(`stated`)에만 사용자 지정을 걸고,
+ * 비서가 정한 값(`decided`)은 정한 주체가 비서다. 적지 않은 값은 들어 있지 않다.
+ * 처음 정하는 값에 단 근거가 그 값에 반영된 근거가 된다.
  */
-export function createRequest(scope: WriteScope, input: CreateRequestInput): CreateRequestResult {
-  const fields = checkedFields(input, "createRequest의 인자", [
-    "stated",
-    "decided",
-    "undecided",
-    "intake",
-    "evidence",
-  ]);
-  const evidence = checkedEvidence(scope, fields.evidence);
-  if (fields.stated !== undefined && scope.actor.kind !== "user") {
+export function givenValueStates(
+  scope: WriteScope,
+  given: { readonly stated: unknown; readonly decided: unknown },
+  evidence: CheckedEvidence,
+): Map<RequestValueName, ValueState> {
+  if (given.stated !== undefined && scope.actor.kind !== "user") {
     throw new LedgerError(
       "requires_user",
       "사용자가 명시한 값(stated)은 사용자의 쓰기에만 넘길 수 있다. 사용자 지정은 사용자의 쓰기로만 걸린다",
     );
   }
-  const stated = checkedFields(fields.stated ?? {}, "stated", REQUEST_VALUE_NAMES);
-  const decided = checkedFields(fields.decided ?? {}, "decided", REQUEST_VALUE_NAMES);
+  const stated = checkedFields(given.stated ?? {}, "stated", REQUEST_VALUE_NAMES);
+  const decided = checkedFields(given.decided ?? {}, "decided", REQUEST_VALUE_NAMES);
   const both = REQUEST_VALUE_NAMES.filter(
     (name) => stated[name] !== undefined && decided[name] !== undefined,
   );
@@ -131,14 +130,9 @@ export function createRequest(scope: WriteScope, input: CreateRequestInput): Cre
       `같은 값이 stated와 decided에 함께 있다 (${both.join(", ")})`,
     );
   }
-  if (fields.undecided !== undefined && typeof fields.undecided !== "boolean") {
-    throw new LedgerError("invalid_argument", "미정(undecided)은 true나 false다");
-  }
-  const undecided = fields.undecided === true;
   if (stated.title === undefined && decided.title === undefined) {
     throw new LedgerError("title_required", "요청의 제목은 비워 둘 수 없다");
   }
-
   const states = new Map<RequestValueName, ValueState>();
   for (const name of REQUEST_VALUE_NAMES) {
     if (stated[name] !== undefined) {
@@ -155,30 +149,37 @@ export function createRequest(scope: WriteScope, input: CreateRequestInput): Cre
         userSetAt: null,
         evidenceAt: reflectedEvidenceAt(name, EMPTY_VALUE, evidence),
       });
-    } else {
-      states.set(name, EMPTY_VALUE);
     }
   }
-  const intake = distinctTexts(fields.intake, "접수 원본(intake)").map((recordId) =>
-    existingRecord(scope, recordId),
-  );
+  return states;
+}
 
-  const id = scope.newId();
+/**
+ * 요청의 줄을 새로 만든다. 값마다 상태를 저장하고, 변경 이력에 적을 값들의 모습을 돌려준다.
+ * 들어 있지 않은 값은 비어 있다. 이 쓰기에서 함께 들어오는 기록과 작업은 제목과 같은 쓰기이므로
+ * 두 순번이 같아, 제목을 쓴 뒤에 더해진 것으로 세지 않는다.
+ */
+export function insertRequest(
+  scope: WriteScope,
+  id: string,
+  states: ReadonlyMap<RequestValueName, ValueState>,
+  undecided: boolean,
+): { [key: string]: JsonValue } {
   const columns: [string, string | number | null][] = [
     ["id", id],
     ["created_at", scope.at],
     ["created_seq", scope.seq],
     ["undecided", undecided ? 1 : 0],
-    // 함께 들어온 접수 원본은 제목과 같은 쓰기이므로 두 순번이 같아, 제목을 쓴 뒤에 더해진 것으로 세지 않는다.
     ["added_seq", scope.seq],
     ["title_written_seq", scope.seq],
     ["promise_work_seq", states.get("promise")?.value == null ? null : scope.seq],
   ];
-  const after: { [key: string]: JsonValue } = { undecided };
-  for (const [name, state] of states) {
+  const values: { [key: string]: JsonValue } = {};
+  for (const name of REQUEST_VALUE_NAMES) {
+    const state = states.get(name) ?? EMPTY_VALUE;
     columns.push(...valueColumns(name, state));
     if (!sameValueState(state, EMPTY_VALUE)) {
-      after[name] = valueSnapshot(name, state);
+      values[name] = valueSnapshot(name, state);
     }
   }
   scope.run(
@@ -186,15 +187,48 @@ export function createRequest(scope: WriteScope, input: CreateRequestInput): Cre
      VALUES (${columns.map(() => "?").join(", ")})`,
     ...columns.map(([, value]) => value),
   );
+  return values;
+}
+
+/**
+ * 요청을 등록한다. 사용자가 명시한 값과 비서가 정한 값을 함께 받아, 사용자가 명시한 값에만 사용자 지정을 건다.
+ * 제목은 비워 둘 수 없고, 나머지 값은 정해지지 않았으면 비워 둘 수 있다.
+ */
+export function createRequest(scope: WriteScope, input: CreateRequestInput): CreateRequestResult {
+  const fields = checkedFields(input, "createRequest의 인자", [
+    "stated",
+    "decided",
+    "undecided",
+    "intake",
+    "evidence",
+  ]);
+  const evidence = checkedEvidence(scope, fields.evidence);
+  if (fields.undecided !== undefined && typeof fields.undecided !== "boolean") {
+    throw new LedgerError("invalid_argument", "미정(undecided)은 true나 false다");
+  }
+  const undecided = fields.undecided === true;
+  const states = givenValueStates(
+    scope,
+    { stated: fields.stated, decided: fields.decided },
+    evidence,
+  );
+  const intake = distinctTexts(fields.intake, "접수 원본(intake)").map((recordId) =>
+    existingRecord(scope, recordId),
+  );
+
+  const id = scope.newId();
+  const values = insertRequest(scope, id, states, undecided);
   scope.record({
     target: { kind: "request", id },
     requestId: id,
     before: null,
-    after,
+    after: { undecided, ...values },
     evidence: evidenceJson(evidence),
   });
+  // 새 요청에는 끊었다는 표시가 없어, 요청의 건에 따로 적을 것이 생기지 않는다.
+  const notes = newLinkNotes();
   for (const record of intake) {
-    connectRecord(scope, record, id, null, "intake");
+    connectRecord(scope, record, id, null, "intake", notes);
   }
   return { id, createdAt: scope.at };
 }

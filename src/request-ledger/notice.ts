@@ -1,8 +1,9 @@
 // 알릴 일. 사용자에게 전할 일이고, 전하는 일은 화면이 한다.
 
 import type { Row, WriteScope } from "./changes.ts";
-import type { LedgerDb } from "./db.ts";
+import { inReadTransaction, type LedgerDb } from "./db.ts";
 import { LedgerError } from "./errors.ts";
+import { currentRequestRow } from "./get-request.ts";
 import { checkedFields, oneOf, optionalText, requiredText } from "./input.ts";
 import { existingOpenItem, existingRequest, taskOfRequest } from "./lookup.ts";
 
@@ -174,37 +175,48 @@ const STATE_CONDITIONS: Record<NoticeState, string> = {
   seen: "seen_at IS NOT NULL",
 };
 
-/** 알릴 일을 만든 순서대로 돌려준다. 전하지 않은 것, 전했지만 보지 않은 것, 본 것을 따로 조회할 수 있다. */
+/**
+ * 알릴 일을 만든 순서대로 돌려준다. 전하지 않은 것, 전했지만 보지 않은 것, 본 것을 따로 조회할 수 있다.
+ * 다른 요청에 합쳐진 요청으로 거르면 합쳐져 들어간 요청의 알릴 일이 나온다. 알릴 일도 그 요청으로 옮겨졌다.
+ * 조회 한 번은 한 시점의 값을 돌려준다. 합쳐져 들어간 요청을 찾는 것과 알릴 일을 읽는 것 사이에
+ * 다른 프로세스가 요청을 합쳐도, 어느 시점에도 없던 빈 결과가 나오지 않는다.
+ */
 export function listNotices(db: LedgerDb, filter: ListNoticesFilter = {}): Notice[] {
   const fields = checkedFields(filter, "listNotices의 인자", ["state", "requestId"]);
-  const conditions: string[] = [];
-  const params: string[] = [];
-  if (fields.state !== undefined) {
-    conditions.push(STATE_CONDITIONS[oneOf(fields.state, "state", NOTICE_STATES)]);
-  }
+  const state =
+    fields.state === undefined ? undefined : oneOf(fields.state, "state", NOTICE_STATES);
   const requestId = optionalText(fields.requestId, "requestId");
-  if (requestId !== null) {
-    conditions.push("request_id = ?");
-    params.push(requestId);
-  }
-  const rows = db
-    .prepare(
-      `SELECT id, request_id, task_id, open_item_id, kind, content, created_at, delivered_at, seen_at
-         FROM notices
-        ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""}
-        ORDER BY rowid`,
-    )
-    .all(...params);
-  return rows.map((row) => ({
-    id: String(row.id),
-    requestId: String(row.request_id),
-    taskId: (row.task_id as string | null) ?? null,
-    openItemId: (row.open_item_id as string | null) ?? null,
-    kind: row.kind as NoticeKind,
-    content: String(row.content),
-    createdAt: String(row.created_at),
-    deliveredAt: (row.delivered_at as string | null) ?? null,
-    seenAt: (row.seen_at as string | null) ?? null,
-    state: row.seen_at !== null ? "seen" : row.delivered_at !== null ? "unseen" : "undelivered",
-  }));
+  return inReadTransaction(db, () => {
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (state !== undefined) {
+      conditions.push(STATE_CONDITIONS[state]);
+    }
+    if (requestId !== null) {
+      conditions.push("request_id = ?");
+      params.push(String(currentRequestRow(db, requestId)?.id ?? requestId));
+    }
+    const rows = db
+      .prepare(
+        `SELECT id, request_id, task_id, open_item_id, kind, content, created_at, delivered_at, seen_at
+           FROM notices
+          ${conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""}
+          ORDER BY rowid`,
+      )
+      .all(...params);
+    return rows.map(
+      (row): Notice => ({
+        id: String(row.id),
+        requestId: String(row.request_id),
+        taskId: (row.task_id as string | null) ?? null,
+        openItemId: (row.open_item_id as string | null) ?? null,
+        kind: row.kind as NoticeKind,
+        content: String(row.content),
+        createdAt: String(row.created_at),
+        deliveredAt: (row.delivered_at as string | null) ?? null,
+        seenAt: (row.seen_at as string | null) ?? null,
+        state: row.seen_at !== null ? "seen" : row.delivered_at !== null ? "unseen" : "undelivered",
+      }),
+    );
+  });
 }

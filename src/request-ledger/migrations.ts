@@ -359,6 +359,24 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    // 데이터 모델의 "severed_links"와 "user_splits". 사용자가 끊은 연결과 사용자가 나눈 요청이라는 표시다.
+    // 표시만 두는 테이블이라 식별자가 없고, 사용자가 다시 연결하거나 직접 합치면 줄을 지운다.
+    name: "사용자가 끊은 연결과 사용자가 나눈 요청",
+    sql: `
+      CREATE TABLE severed_links (
+        record_id TEXT NOT NULL REFERENCES records (id),
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        PRIMARY KEY (record_id, request_id)
+      ) STRICT;
+
+      CREATE TABLE user_splits (
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        other_request_id TEXT NOT NULL REFERENCES requests (id),
+        PRIMARY KEY (request_id, other_request_id)
+      ) STRICT;
+    `,
+  },
 ];
 
 export function schemaVersion(db: DatabaseSync): number {
