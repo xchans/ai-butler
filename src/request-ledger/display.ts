@@ -1,5 +1,6 @@
 // 작업의 표시와 차례. 저장하지 않고 조회할 때 계산한다.
 // 끝나지 않은 작업은 스펙의 "조회할 때 계산하는 값" 표에서 먼저 맞는 줄 하나로 표시한다.
+import { wroteAfter } from "./ordering.ts";
 import { partyKey } from "./party.ts";
 import type { TaskStatus } from "./task.ts";
 import type { Party } from "./types.ts";
@@ -34,10 +35,18 @@ export type TaskFacts = {
   readonly userTurn: Party | null;
   /** 이 작업에 건 보류가 남아 있는지. 요청에 건 보류는 세지 않는다. */
   readonly held: boolean;
+  /** 더한 쓰기 순번. 끝내기로 정하기 전에 더한 작업인지 가리는 기준이다. */
+  readonly addedSeq: number;
+  /** 계속하라는 지시가 걸려 있는지. */
+  readonly keepGoing: boolean;
 };
 
 /** 표의 줄을 가리는 데 쓰는, 작업이 속한 요청의 값. */
 export type DisplayContext = {
+  /** 요청이 닫혔는지. */
+  readonly closed: boolean;
+  /** 요청을 끝내기로 정했으면 정한 쓰기 순번. 끝내기로 정하지 않았으면 null. */
+  readonly endingDecidedSeq: number | null;
   /** 요청에 건 보류가 남아 있는지. 요청을 보류하면 그 요청의 모든 작업이 보류된 것으로 본다. */
   readonly requestHeld: boolean;
   /** 같은 요청의 작업의 상태. 선행 작업의 상태를 보는 데 쓴다. */
@@ -74,12 +83,26 @@ export function isFinishedStatus(status: TaskStatus | undefined): boolean {
 
 const noTurn = (): null => null;
 
-/**
- * 표의 줄들. 위에서부터 보고 먼저 맞는 줄로 표시한다.
- * 1번(닫힌 요청의 남은 작업)과 2번(멈춰야 함)은 닫기와 끝내기로 한 사유를 만드는 단계에서 이 목록의 맨 앞에
- * 표의 순서대로 더한다. 그 두 줄도 사용자가 정한 차례를 쓰지 않는 줄이다.
- */
+/** 표의 줄들. 위에서부터 보고 먼저 맞는 줄로 표시한다. 1~3번 줄은 사용자가 정한 차례를 쓰지 않는다. */
 export const DISPLAY_RULES: readonly DisplayRule[] = [
+  {
+    // 1. 요청이 닫혔다
+    display: "closed_remaining",
+    applies: (_task, context) => context.closed,
+    turn: noTurn,
+    honorsUserTurn: false,
+  },
+  {
+    // 2. 요청을 끝내기로 정했고, 그 전에 더한 작업이며, 계속하라는 지시가 없다.
+    // 앞뒤는 변경 이력의 순번으로 가린다. 끝내기로 정한 뒤에 더한 작업은 보통 작업이다
+    display: "must_stop",
+    applies: (task, context) =>
+      context.endingDecidedSeq !== null &&
+      wroteAfter(context.endingDecidedSeq, task.addedSeq) &&
+      !task.keepGoing,
+    turn: noTurn,
+    honorsUserTurn: false,
+  },
   {
     // 3. 작업이나 요청이 보류됐다
     display: "on_hold",

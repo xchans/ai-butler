@@ -1,7 +1,25 @@
 // request-ledger의 공개 계약. 다른 모듈은 이 파일만 import한다.
 import { randomUUID } from "node:crypto";
 import { changesSince, type WriteScope, write } from "./changes.ts";
+import {
+  type CloseRequestInput,
+  type ConfirmClosureInput,
+  type ConfirmClosureResult,
+  closeRequest,
+  confirmClosure,
+  type ReopenRequestInput,
+  reopenRequest,
+} from "./closure.ts";
 import { type LedgerDb, openDb, resolveLedgerPath, type SyncResult } from "./db.ts";
+import {
+  type ClearEndingInput,
+  clearEnding,
+  type SetContinueInput,
+  type SetEndingInput,
+  type SetEndingResult,
+  setContinue,
+  setEnding,
+} from "./ending.ts";
 import { LedgerError } from "./errors.ts";
 import { getRequest, type RequestView } from "./get-request.ts";
 import {
@@ -65,11 +83,33 @@ import {
 import { type ClearTurnInput, clearTurn, type SetTurnInput, setTurn } from "./turn.ts";
 import type { Actor, AppliesTo, Change, Clock, NewId, Reasoned, WriteAction } from "./types.ts";
 
+export type {
+  CloseRequestInput,
+  ConfirmClosureInput,
+  ConfirmClosureResult,
+  ReopenRequestInput,
+} from "./closure.ts";
+export type {
+  ClosedReason,
+  ConfirmationInput,
+  ConfirmationKind,
+  EndingReason,
+  FilledBy,
+} from "./confirmation.ts";
 export type { TaskDisplay } from "./display.ts";
+export type {
+  ClearEndingInput,
+  SetContinueInput,
+  SetEndingInput,
+  SetEndingResult,
+} from "./ending.ts";
 export type { LedgerErrorCode } from "./errors.ts";
 export { LedgerError } from "./errors.ts";
 export type {
   CitedRevisionView,
+  ClosureView,
+  ConfirmationView,
+  EndingView,
   EvidenceView,
   FinishView,
   HoldView,
@@ -77,6 +117,7 @@ export type {
   MaterialView,
   OpenItemView,
   RecordView,
+  RemainingConfirmationView,
   RequestView,
   RevisionView,
   TaskView,
@@ -137,6 +178,7 @@ export type {
   ChangeTarget,
   ChangeTargetKind,
   Clock,
+  EvidenceInput,
   EvidenceRef,
   JsonValue,
   NewId,
@@ -190,6 +232,8 @@ export type Ledger = {
   completeTask(actor: Actor, input: Scoped<CompleteTaskInput>): void;
   /** 작업을 취소로 표시한다. 비서는 사유를 적어야 한다. */
   cancelTask(actor: Actor, input: Scoped<CancelTaskInput>): void;
+  /** 끝내기로 정한 요청의 작업에 계속하라는 지시를 걸거나 푼다. 사용자만 쓴다. */
+  setContinue(actor: Actor, input: Scoped<SetContinueInput>): void;
   /** 작업의 차례를 정한다. 사용자만 정한다. 담당과 상태는 그대로다. */
   setTurn(actor: Actor, input: Scoped<SetTurnInput>): void;
   /** 사용자가 정한 차례를 지운다. 사용자만 지운다. */
@@ -198,6 +242,22 @@ export type Ledger = {
   placeHold(actor: Actor, input: Scoped<PlaceHoldInput>): PlaceHoldResult;
   /** 보류를 푼다. 비서는 재개 조건이 있는 보류만, 건 시각보다 뒤의 판본을 근거로 달아 푼다. */
   releaseHold(actor: Actor, input: Scoped<ReleaseHoldInput>): void;
+  /**
+   * 끝내기로 한 사유를 적는다. 철회는 철회 확인이, 맡지 않음과 이관은 "정했다"는 확인이 이때 채워진다.
+   * 비서는 철회만, 철회한 판본을 근거로 달아 정한다.
+   */
+  setEnding(actor: Actor, input: Scoped<SetEndingInput>): SetEndingResult;
+  /** 끝내기로 정한 요청에 남은 확인 하나를 채운다. 남은 확인이 없어지면 그 쓰기에서 닫힌다. */
+  confirmClosure(actor: Actor, input: Scoped<ConfirmClosureInput>): ConfirmClosureResult;
+  /** 끝내기로 한 사유를 거둔다. 비서는 판본으로 확인한 철회만, 그 뒤의 판본을 근거로 달아 거둔다. */
+  clearEnding(actor: Actor, input: Scoped<ClearEndingInput>): void;
+  /**
+   * 요청을 닫는다. 끝내기로 정하지 않은 요청은 닫힌 이유와 필요한 확인을 모두 받아 한 번에 닫고,
+   * 끝내기로 정한 요청은 그 결정을 가리켜 남은 확인을 모두 받아 그 사유로 닫는다.
+   */
+  closeRequest(actor: Actor, input: Scoped<CloseRequestInput>): void;
+  /** 닫힌 요청을 다시 연다. 비서는 사용자의 결정이나 직접 확인이 없는 닫힘만, 닫힌 뒤의 판본으로 다시 연다. */
+  reopenRequest(actor: Actor, input: Scoped<ReopenRequestInput>): void;
   /** 확인할 사항을 남긴다. 비서만 남긴다. */
   raiseOpenItem(actor: Actor, input: Reasoned<RaiseOpenItemInput>): RaiseOpenItemResult;
   /** 확인할 사항에 답해 푼다. 사용자만 답한다. 답에 따라 값을 함께 바꿀 수 있다. */
@@ -217,13 +277,14 @@ export type Ledger = {
   /** 요청의 진척을 쓴다. 비서만 쓴다. */
   setProgress(actor: Actor, input: Reasoned<SetProgressInput>): void;
   /**
-   * 요청의 목록을 계산한 상태, 차례, 작업별 표시와 함께 정해진 순서로 돌려준다. 내 차례인 것만, 상태별로 거를 수 있다.
+   * 요청의 목록을 계산한 상태, 차례, 작업별 표시, 끝내기로 한 사유와 닫힘과 함께 정해진 순서로 돌려준다.
+   * 적지 않으면 열린 요청의 목록이고, 닫힌 요청은 따로 조회한다. 내 차례인 것만, 상태별로, 닫힌 이유별로 거를 수 있다.
    * 한 시점의 내용이다.
    */
   listRequests(filter?: ListRequestsFilter): RequestSummary[];
   /**
-   * 요청 하나를 값, 계산한 상태와 차례, 작업과 표시, 보류, 연결된 기록과 판본, 확인할 사항, 준비 자료, 변경 이력,
-   * 근거로 달린 판본과 함께 돌려준다. 한 시점의 내용이다.
+   * 요청 하나를 값, 계산한 상태와 차례, 끝내기로 한 사유와 닫힘과 채운 확인, 작업과 표시, 보류, 연결된 기록과 판본,
+   * 확인할 사항, 준비 자료, 변경 이력, 근거로 달린 판본과 함께 돌려준다. 한 시점의 내용이다.
    */
   getRequest(requestId: string): RequestView;
   /** 주어진 순번 뒤의 변경 이력을 돌려준다. 다른 프로세스가 쓴 변경도 나온다. */
@@ -279,10 +340,16 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     updateTask: writer("updateTask", updateTask),
     completeTask: writer("completeTask", completeTask),
     cancelTask: writer("cancelTask", cancelTask),
+    setContinue: writer("setContinue", setContinue),
     setTurn: writer("setTurn", setTurn),
     clearTurn: writer("clearTurn", clearTurn),
     placeHold: writer("placeHold", placeHold),
     releaseHold: writer("releaseHold", releaseHold),
+    setEnding: writer("setEnding", setEnding),
+    confirmClosure: writer("confirmClosure", confirmClosure),
+    clearEnding: writer("clearEnding", clearEnding),
+    closeRequest: writer("closeRequest", closeRequest),
+    reopenRequest: writer("reopenRequest", reopenRequest),
     raiseOpenItem: writer("raiseOpenItem", raiseOpenItem),
     resolveOpenItem: writer("resolveOpenItem", resolveOpenItem),
     addNotice: writer("addNotice", addNotice),

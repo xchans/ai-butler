@@ -145,6 +145,39 @@ export const user: Actor = { kind: "user", via: "web" };
 export const userViaSkill: Actor = { kind: "user", via: "skill" };
 export const triage: Actor = { kind: "assistant", module: "intake-triage" };
 export const verifier: Actor = { kind: "assistant", module: "progress-verification" };
+export const connector: Actor = { kind: "assistant", module: "channel-connectors" };
+
+/** 근거로 달 수 있는 판본 참조. */
+export type RevisionRef = { readonly kind: "revision"; readonly revisionId: string };
+
+/**
+ * 그 원본 시각의 판본을 새 기록으로 더하고, 근거로 달 수 있는 참조를 돌려주는 도우미를 만든다.
+ * 판본마다 기록이 다르다. 본문은 `HH:MM의 메시지`다.
+ */
+export function revisionMaker(ledger: Ledger): (hhmm: string) => RevisionRef {
+  let count = 0;
+  return (hhmm) => {
+    count += 1;
+    const { revisionId } = ledger.addRevision(connector, {
+      source: "slack",
+      sourceId: `msg-${count}`,
+      originalAt: at(hhmm),
+      body: `${hhmm}의 메시지`,
+    });
+    return { kind: "revision", revisionId };
+  };
+}
+
+/** 직접 맡긴 말을 사용자 채널의 기록으로 더하고, 그 판본의 참조를 돌려준다. 어떤 쓰기의 근거로도 달 수 없다. */
+export function conversationRevision(ledger: Ledger, hhmm: string): RevisionRef {
+  const { revisionId } = ledger.addRevision(user, {
+    source: "conversation",
+    sourceId: `turn-${hhmm}`,
+    originalAt: at(hhmm),
+    body: "이 건은 끝난 걸로 해 줘",
+  });
+  return { kind: "revision", revisionId };
+}
 
 /** 지어낸 주체들. */
 export const jiwon: Party = {

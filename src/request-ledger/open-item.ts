@@ -1,5 +1,21 @@
 // 확인할 사항. 요청이나 작업에 달린 미결 사항이고, 비서가 남기고 사용자가 답해 푼다.
 import { checkedReason, type WriteScope } from "./changes.ts";
+import {
+  type CloseRequestInput,
+  type ConfirmClosureInput,
+  closeRequest,
+  confirmClosure,
+  type ReopenRequestInput,
+  reopenRequest,
+} from "./closure.ts";
+import {
+  type ClearEndingInput,
+  clearEnding,
+  type SetContinueInput,
+  type SetEndingInput,
+  setContinue,
+  setEnding,
+} from "./ending.ts";
 import { LedgerError } from "./errors.ts";
 import { type PlaceHoldInput, placeHold, type ReleaseHoldInput, releaseHold } from "./hold.ts";
 import { checkedFields, distinctTexts, everyItem, oneOf, requiredText } from "./input.ts";
@@ -27,7 +43,7 @@ import {
   updateTask,
 } from "./task.ts";
 import { type ClearTurnInput, clearTurn, type SetTurnInput, setTurn } from "./turn.ts";
-import type { Reasoned } from "./types.ts";
+import type { EvidenceRef, Reasoned } from "./types.ts";
 
 export const OPEN_ITEM_KINDS = ["question", "approval", "unverified", "mismatch"] as const;
 
@@ -51,7 +67,9 @@ export type RaiseOpenItemResult = { readonly id: string };
 
 /**
  * 답에 따라 함께 바꾸는 값. 답과 한 트랜잭션으로 저장하고, 변경 이력에는 그 값을 쓰는 함수의 이름으로 남으며
- * 그 답이 근거로 붙는다. 요청의 값과 작업의 값, 완료와 취소, 보류 걸고 풀기, 차례 정하고 지우기, 처리 순서다.
+ * 그 답이 근거로 붙는다. 요청의 값과 작업의 값, 완료와 취소, 보류 걸고 풀기, 차례 정하고 지우기, 처리 순서,
+ * 닫는 데 쓰는 쓰기와 계속하라는 지시다. 답으로 채운 닫힘의 확인은 사용자 확인으로 남는다.
+ * 답으로 채워지는 것은 근거를 따로 달지 않은 확인과 그 답을 직접 단 확인이고, 자기 판본을 단 확인은 그 판본으로 채운 것이다.
  */
 export type FollowUpWrite =
   | { readonly action: "updateRequest"; readonly input: Reasoned<UpdateRequestInput> }
@@ -63,7 +81,13 @@ export type FollowUpWrite =
   | { readonly action: "setTurn"; readonly input: Reasoned<SetTurnInput> }
   | { readonly action: "clearTurn"; readonly input: Reasoned<ClearTurnInput> }
   | { readonly action: "placeHold"; readonly input: Reasoned<PlaceHoldInput> }
-  | { readonly action: "releaseHold"; readonly input: Reasoned<ReleaseHoldInput> };
+  | { readonly action: "releaseHold"; readonly input: Reasoned<ReleaseHoldInput> }
+  | { readonly action: "setEnding"; readonly input: Reasoned<SetEndingInput> }
+  | { readonly action: "confirmClosure"; readonly input: Reasoned<ConfirmClosureInput> }
+  | { readonly action: "clearEnding"; readonly input: Reasoned<ClearEndingInput> }
+  | { readonly action: "closeRequest"; readonly input: Reasoned<CloseRequestInput> }
+  | { readonly action: "reopenRequest"; readonly input: Reasoned<ReopenRequestInput> }
+  | { readonly action: "setContinue"; readonly input: Reasoned<SetContinueInput> };
 
 export type ResolveOpenItemInput = {
   readonly openItemId: string;
@@ -117,22 +141,32 @@ export function raiseOpenItem(scope: WriteScope, input: RaiseOpenItemInput): Rai
 /**
  * 값 변경을 그 값을 쓰는 함수의 이름과 그 값 변경의 사유로 남기는 scope.
  * 쓰기 순번은 같아 한 쓰기임을 알 수 있다.
+ * 그 쓰기가 남기는 변경 이력에는 건마다 그 답을 근거로 붙인다. 그 쓰기가 다른 값을 함께 바꿔 남긴 건
+ * (사유를 거두면서 지워지는 계속하라는 지시처럼)에도 붙는다. 호출한 쪽이 단 근거는 그대로 둔다.
  */
 function scopeFor(
   scope: WriteScope,
   action: FollowUpWrite["action"],
   reason: string | null,
+  answer: EvidenceRef,
 ): WriteScope {
+  const answered = JSON.stringify(answer);
   return {
     ...scope,
     action,
     reason,
-    record: (entry) =>
-      scope.record({
+    answer,
+    record: (entry) => {
+      const evidence = entry.evidence ?? [];
+      return scope.record({
         ...entry,
         action,
         reason: entry.reason === undefined ? reason : entry.reason,
-      }),
+        evidence: evidence.some((ref) => JSON.stringify(ref) === answered)
+          ? evidence
+          : [...evidence, { ...answer }],
+      });
+    },
   };
 }
 
@@ -212,12 +246,20 @@ const FOLLOW_UPS: Record<FollowUpWrite["action"], FollowUp> = {
     target: (input) => ({ kind: "hold", id: requiredText(input.holdId, "holdId") }),
     requestIds: (scope, input) => [String(existingHold(scope, input.holdId).request_id)],
   },
+  // 닫는 데 쓰는 쓰기의 대상은 요청이다. 답은 그 쓰기가 근거를 따로 달지 않고 채우는 확인의 근거가 된다.
+  setEnding: onRequest(setEnding),
+  confirmClosure: onRequest(confirmClosure),
+  clearEnding: onRequest(clearEnding),
+  closeRequest: onRequest(closeRequest),
+  reopenRequest: onRequest(reopenRequest),
+  setContinue: onTask(setContinue),
 };
 
 /**
  * 확인할 사항에 답해 푼다. 사용자만 답하고, 이미 푼 것에 다시 답하면 거부한다.
  * 답에 따라 값을 바꿀 때는 답과 값 변경을 한 트랜잭션으로 저장하고, 값 변경의 변경 이력에 그 답을 근거로 남긴다.
  * 함께 바꿀 수 있는 것은 그 확인할 사항이 달린 요청과 그 요청의 작업이고, 한 대상에 같은 쓰기를 두 번 넣을 수 없다.
+ * 답하면서 닫힘의 확인을 채우면, 근거를 따로 달지 않은 확인이 그 답으로 채워져 사용자 확인으로 남는다.
  */
 export function resolveOpenItem(scope: WriteScope, input: ResolveOpenItemInput): void {
   const fields = checkedFields(input, "resolveOpenItem의 인자", [
@@ -288,11 +330,11 @@ export function resolveOpenItem(scope: WriteScope, input: ResolveOpenItemInput):
         "답하면서 함께 바꿀 수 있는 것은 그 확인할 사항이 달린 요청과 그 요청의 작업뿐이다",
       );
     }
-    // 그 답을 근거로 붙인다. 호출한 쪽이 단 근거는 그대로 둔다. 쓰기마다의 권한과 근거 검사는 그 쓰기가 한다.
-    const evidence = [...everyItem(given, "근거(evidence)"), { kind: "answer", openItemId }];
+    // 그 답은 그 쓰기가 남기는 변경 이력에 근거로 붙는다. 호출한 쪽이 단 근거는 그대로 넘긴다.
+    // 쓰기마다의 권한과 근거 검사는 그 쓰기가 한다.
     (followUpWrite.write as (scope: WriteScope, input: unknown) => unknown)(
-      scopeFor(scope, name, checkedReason(reason)),
-      { ...rest, evidence },
+      scopeFor(scope, name, checkedReason(reason), { kind: "answer", openItemId }),
+      given === undefined ? rest : { ...rest, evidence: given },
     );
   }
 }

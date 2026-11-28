@@ -1,5 +1,5 @@
-// 작업 12 가운데 표시와 차례, 요청의 상태 계산을 확인한다.
-// S12, S13(끝내기로 정한 요청과 닫힌 요청을 뺀 부분), S14(끝내기로 정한 요청을 뺀 부분), S39의 차례 부분.
+// 작업 12 가운데 표시와 차례, 요청의 상태 계산을 확인한다. 작업 14와 15가 더한 표의 1·2번 줄과 닫힌 요청도 여기서 확인한다.
+// S12, S13, S14, S39의 차례 부분. 끝내기로 정한 요청의 표시와 상태는 ending.test.ts에서 더 확인한다.
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { test } from "node:test";
@@ -51,7 +51,7 @@ function pendingTask(ledger: Ledger, requestId: string): string {
 }
 
 test("S13: 표시 표의 줄마다 표시와 차례가 표대로 나온다. 표시는 코드로 조회된다", (t) => {
-  // 표의 순서와 코드. 닫힌 요청의 남은 작업과 멈춰야 함은 닫기를 만드는 단계에서 확인한다.
+  // 표의 순서와 코드.
   assert.deepEqual(TASK_DISPLAYS, [
     "closed_remaining",
     "must_stop",
@@ -62,6 +62,26 @@ test("S13: 표시 표의 줄마다 표시와 차례가 표대로 나온다. 표�
     "actionable",
   ]);
   const rows: { row: string; arrange: Arrange; display: TaskDisplay; turn: Party | null }[] = [
+    {
+      row: "1. 요청이 닫혔다",
+      arrange: (ledger, requestId) => {
+        const { id } = ledger.addTask(triage, { requestId, work: "원인 조사", assignee: minsu });
+        ledger.closeRequest(user, { requestId, closedReason: "completed" });
+        return id;
+      },
+      display: "closed_remaining",
+      turn: null,
+    },
+    {
+      row: "2. 요청을 끝내기로 정했고, 그 전에 더한 작업이며, 계속하라는 지시가 없다",
+      arrange: (ledger, requestId) => {
+        const { id } = ledger.addTask(triage, { requestId, work: "원인 조사", assignee: minsu });
+        ledger.setEnding(user, { requestId, endingReason: "withdrawn" });
+        return id;
+      },
+      display: "must_stop",
+      turn: null,
+    },
     {
       row: "3. 작업이 보류됐다",
       arrange: (ledger, requestId) => {
@@ -151,7 +171,102 @@ test("S13: 표시 표의 줄마다 표시와 차례가 표대로 나온다. 표�
 test("S13: 두 줄에 함께 해당하면 위의 줄이 나온다", (t) => {
   /** 대기인 작업에 넣을 값. */
   const waiting = { status: "waiting", waitingFor: { party: csTeam } } as const;
+  /** 그 작업이 있는 요청을 닫는다. */
+  const closing =
+    (arrange: Arrange): Arrange =>
+    (ledger, requestId) => {
+      const id = arrange(ledger, requestId);
+      ledger.closeRequest(user, { requestId, closedReason: "completed" });
+      return id;
+    };
+  /** 그 작업이 있는 요청을 끝내기로 정한다. 그 작업은 끝내기로 정하기 전에 더한 작업이다. */
+  const ending =
+    (arrange: Arrange): Arrange =>
+    (ledger, requestId) => {
+      const id = arrange(ledger, requestId);
+      ledger.setEnding(user, { requestId, endingReason: "withdrawn" });
+      return id;
+    };
+  const held: Arrange = (ledger, requestId) => {
+    const { id } = ledger.addTask(triage, { requestId, work: "원인 조사", assignee: me });
+    ledger.placeHold(user, { requestId, taskId: id });
+    return id;
+  };
+  const afterCancelled: Arrange = (ledger, requestId) =>
+    ledger.addTask(triage, {
+      requestId,
+      work: "데이터 변경",
+      assignee: me,
+      dependsOn: [cancelledTask(ledger, requestId)],
+    }).id;
+  const afterPending: Arrange = (ledger, requestId) =>
+    ledger.addTask(triage, {
+      requestId,
+      work: "데이터 변경",
+      assignee: me,
+      dependsOn: [pendingTask(ledger, requestId)],
+    }).id;
+  const waitingTask: Arrange = (ledger, requestId) =>
+    ledger.addTask(triage, { requestId, work: "변경 대상 확인", ...waiting }).id;
+  const mine: Arrange = (ledger, requestId) =>
+    ledger.addTask(triage, { requestId, work: "요청자에게 회신", assignee: me }).id;
   const cases: { rows: string; arrange: Arrange; display: TaskDisplay }[] = [
+    {
+      rows: "1과 2: 끝내기로 정한 요청을 그 사유로 닫았다",
+      arrange: (ledger, requestId) => {
+        const id = mine(ledger, requestId);
+        const { id: endingId } = ledger.setEnding(user, { requestId, endingReason: "withdrawn" });
+        ledger.closeRequest(user, { requestId, endingId });
+        return id;
+      },
+      display: "closed_remaining",
+    },
+    { rows: "1과 3: 닫힌 요청의 보류된 작업", arrange: closing(held), display: "closed_remaining" },
+    {
+      rows: "1과 4: 닫힌 요청의 선행 작업이 취소된 작업",
+      arrange: closing(afterCancelled),
+      display: "closed_remaining",
+    },
+    {
+      rows: "1과 5: 닫힌 요청의 선행 작업을 기다리는 작업",
+      arrange: closing(afterPending),
+      display: "closed_remaining",
+    },
+    {
+      rows: "1과 6: 닫힌 요청의 대기 작업",
+      arrange: closing(waitingTask),
+      display: "closed_remaining",
+    },
+    {
+      rows: "1과 7: 닫힌 요청의 담당이 사용자인 할 일",
+      arrange: closing(mine),
+      display: "closed_remaining",
+    },
+    {
+      rows: "2와 3: 끝내기로 정하기 전에 더한 작업은 보류돼 있어도 멈춰야 함이다",
+      arrange: ending(held),
+      display: "must_stop",
+    },
+    {
+      rows: "2와 4: 끝내기로 정하기 전에 더한, 선행 작업이 취소된 작업",
+      arrange: ending(afterCancelled),
+      display: "must_stop",
+    },
+    {
+      rows: "2와 5: 끝내기로 정하기 전에 더한, 선행 작업을 기다리는 작업",
+      arrange: ending(afterPending),
+      display: "must_stop",
+    },
+    {
+      rows: "2와 6: 끝내기로 정하기 전에 더한 대기 작업",
+      arrange: ending(waitingTask),
+      display: "must_stop",
+    },
+    {
+      rows: "2와 7: 끝내기로 정하기 전에 더한, 담당이 사용자인 할 일",
+      arrange: ending(mine),
+      display: "must_stop",
+    },
     {
       rows: "3과 4: 보류됐고 선행 작업이 취소됐다",
       arrange: (ledger, requestId) => {
@@ -256,20 +371,15 @@ test("S13: 두 줄에 함께 해당하면 위의 줄이 나온다", (t) => {
   }
 });
 
-test("S13: 표시를 가리는 규칙은 표의 순서대로 놓여 있다", () => {
-  // 닫힌 요청의 남은 작업과 멈춰야 함은 닫기를 만드는 단계에서 이 목록의 맨 앞에 표의 순서대로 더한다.
-  const codes = DISPLAY_RULES.map((rule) => rule.display);
+test("S13: 표시를 가리는 규칙은 표의 순서대로 일곱 줄이 놓여 있고, 1~3번 줄은 사용자가 정한 차례를 쓰지 않는다", () => {
   assert.deepEqual(
-    codes,
-    TASK_DISPLAYS.filter((code) => codes.includes(code)),
+    DISPLAY_RULES.map((rule) => rule.display),
+    TASK_DISPLAYS,
   );
-  assert.deepEqual(codes.slice(-5), [
-    "on_hold",
-    "predecessor_cancelled",
-    "predecessor_pending",
-    "waiting",
-    "actionable",
-  ]);
+  assert.deepEqual(
+    DISPLAY_RULES.map((rule) => rule.honorsUserTurn),
+    [false, false, false, true, true, true, true],
+  );
 });
 
 test("S13: 선행 작업이 모두 끝나면 원래 표시로 돌아오고, 취소된 선행 작업은 의존을 지워야 풀린다", (t) => {
@@ -313,6 +423,58 @@ test("S13: 끝난 작업에는 표시도 차례도 없다", (t) => {
   // 끝난 작업의 담당은 요청의 차례에 들지 않는다.
   const request = ledger.getRequest(requestId);
   assert.deepEqual([request.turn, request.myTurn], [[], false]);
+});
+
+test("S13: 닫힌 요청의 끝나지 않은 작업은 닫힌 요청의 남은 작업으로 차례 없이 조회되고, 풀리지 않은 질문이 있어도 닫힌 요청은 내 차례가 아니다", (t) => {
+  const { ledger, requestId } = setup(t);
+  const done = ledger.addTask(triage, { requestId, work: "원인 조사", assignee: minsu });
+  ledger.completeTask(user, { taskId: done.id });
+  const reply = ledger.addTask(triage, { requestId, work: "요청자에게 회신", assignee: me });
+  const change = ledger.addTask(triage, { requestId, work: "데이터 변경", assignee: minsu });
+  // 사용자가 차례를 정해 둔 작업과, 풀리지 않은 질문과 승인이다.
+  ledger.setTurn(user, { taskId: change.id, turn: me });
+  ledger.raiseOpenItem(triage, { requestId, kind: "question", content: "보상안을 넣을까요?" });
+  ledger.raiseOpenItem(triage, {
+    requestId,
+    taskId: change.id,
+    kind: "approval",
+    content: "운영 DB를 바꿔도 될까요?",
+  });
+  let request = ledger.getRequest(requestId);
+  assert.deepEqual([request.state, request.turn, request.myTurn], ["in_progress", [me], true]);
+
+  ledger.closeRequest(user, { requestId, closedReason: "completed" });
+
+  request = ledger.getRequest(requestId);
+  assert.equal(request.state, "done");
+  assert.deepEqual(
+    request.tasks.map((task) => [task.id, task.status, task.display, task.turn]),
+    [
+      // 끝난 작업에는 표시가 없다.
+      [done.id, "done", null, null],
+      [reply.id, "todo", "closed_remaining", null],
+      // 사용자가 정한 차례가 있어도 차례가 없다. 정한 차례는 저장된 채 남는다.
+      [change.id, "todo", "closed_remaining", null],
+    ],
+  );
+  assert.deepEqual(request.tasks[2]?.userTurn?.party, me);
+  // 질문과 승인은 풀리지 않은 채 조회되지만, 닫힌 요청의 차례에는 사용자를 더하지 않는다.
+  assert.equal(request.openItems.filter((item) => !item.resolved).length, 2);
+  assert.deepEqual([request.turn, request.myTurn], [[], false]);
+  // 닫힌 요청은 다음 작업 미정으로 나오지 않는다. 끝나지 않은 작업이 없어도 그렇다.
+  assert.equal(request.nextTaskUndecided, false);
+  ledger.cancelTask(user, { taskId: reply.id });
+  ledger.cancelTask(user, { taskId: change.id });
+  assert.equal(ledger.getRequest(requestId).nextTaskUndecided, false);
+
+  // 목록도 같은 계산을 쓴다. 닫힌 요청은 내 차례인 요청의 목록에 나오지 않는다.
+  const [listed] = ledger.listRequests({ state: "done" });
+  assert.deepEqual(
+    [listed?.state, listed?.turn, listed?.myTurn, listed?.nextTaskUndecided],
+    ["done", [], false, false],
+  );
+  assert.deepEqual(ledger.listRequests({ state: "done", myTurn: true }), []);
+  assert.deepEqual(ledger.listRequests({ myTurn: true }), []);
 });
 
 test("S12: 한 요청에서 작업 하나가 대기이고 다른 하나가 보류여도, 무관한 작업은 진행할 수 있음으로 조회되고 요청의 차례에 그 담당이 들어 있다", (t) => {
@@ -627,9 +789,13 @@ test("계산은 저장된 값만으로 한다: 작업의 순서대로 차례를 
     dependsOn: [],
     userTurn: null,
     held: false,
+    addedSeq: 1,
+    keepGoing: false,
   });
 
   const standing = requestStanding({
+    closed: false,
+    endingDecidedSeq: null,
     held: false,
     awaitingUser: true,
     tasks: [
@@ -667,4 +833,62 @@ test("계산은 저장된 값만으로 한다: 작업의 순서대로 차례를 
       ["t4", null, false],
     ],
   );
+});
+
+test("S13, S14: 닫혔는지와 끝내기로 정한 쓰기 순번, 작업을 더한 쓰기 순번, 계속하라는 지시만으로 상태와 표시를 계산한다", () => {
+  const task = (id: string, addedSeq: number, keepGoing = false) => ({
+    id,
+    status: "todo" as const,
+    assignee: me,
+    waitingFor: null,
+    dependsOn: [],
+    userTurn: null,
+    held: false,
+    addedSeq,
+    keepGoing,
+  });
+  const facts = { held: false, awaitingUser: true, tasks: [task("t1", 3), task("t2", 5, true)] };
+  const shown = (standing: ReturnType<typeof requestStanding>) => ({
+    state: standing.state,
+    myTurn: standing.myTurn,
+    nextTaskUndecided: standing.nextTaskUndecided,
+    displays: [...standing.tasks.values()].map((one) => one.display),
+  });
+
+  // 끝내기로 정한 쓰기(순번 7)보다 먼저 더한 작업이 멈춰야 하는 작업이다. 계속하라는 지시가 있으면 빠진다.
+  assert.deepEqual(shown(requestStanding({ ...facts, closed: false, endingDecidedSeq: 7 })), {
+    state: "in_progress",
+    // 풀리지 않은 질문이 있는 열린 요청이다.
+    myTurn: true,
+    nextTaskUndecided: false,
+    displays: ["must_stop", "actionable"],
+  });
+  // 끝내기로 정한 쓰기(순번 4)보다 뒤에 더한 작업은 보통 작업이다. 같은 쓰기 순번도 그 전이 아니다.
+  assert.deepEqual(
+    shown(requestStanding({ ...facts, closed: false, endingDecidedSeq: 4 })).displays,
+    ["must_stop", "actionable"],
+  );
+  assert.deepEqual(
+    shown(
+      requestStanding({
+        ...facts,
+        tasks: [task("t1", 3), task("t2", 4), task("t3", 5)],
+        closed: false,
+        endingDecidedSeq: 4,
+      }),
+    ).displays,
+    ["must_stop", "actionable", "actionable"],
+  );
+  // 작업이 없어도 끝내기로 정한 요청은 진행 중이고 다음 작업 미정이 아니다.
+  assert.deepEqual(
+    shown(requestStanding({ ...facts, tasks: [], closed: false, endingDecidedSeq: 4 })),
+    { state: "in_progress", myTurn: true, nextTaskUndecided: false, displays: [] },
+  );
+  // 닫힌 요청은 닫힘이고, 질문이 있어도 내 차례가 아니다.
+  assert.deepEqual(shown(requestStanding({ ...facts, closed: true, endingDecidedSeq: null })), {
+    state: "done",
+    myTurn: false,
+    nextTaskUndecided: false,
+    displays: ["closed_remaining", "closed_remaining"],
+  });
 });

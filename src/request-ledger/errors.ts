@@ -56,7 +56,10 @@ export type LedgerErrorCode =
   | "evidence_required"
   /** 단 근거의 시각이 조건보다 이르다 */
   | "evidence_too_early"
-  /** 사용자의 정정보다 뒤인 근거가 사용자가 되돌린 완료나 취소에 달았던 것뿐이다 */
+  /**
+   * 사용자의 정정보다 뒤인 근거가 사용자가 되돌린 결정에 달았던 것뿐이다.
+   * 작업이면 되돌린 완료나 취소, 요청이면 거둔 사유나 다시 연 닫힘이다
+   */
   | "evidence_overruled"
   /** 답하면서 바꾸려는 값이 그 확인할 사항이 달린 요청이나 그 요청의 작업의 것이 아니다 */
   | "change_outside_request"
@@ -91,7 +94,32 @@ export type LedgerErrorCode =
   /** 요청에 건 보류를 작업 하나에서만 풀려 했거나, 가리킨 작업에 건 보류가 아니다 */
   | "hold_not_on_task"
   /** 재개 조건이 없는 보류를 비서가 풀려 했다 */
-  | "hold_without_resume_condition";
+  | "hold_without_resume_condition"
+  /** 닫힌 요청에는 할 수 없는 쓰기다. 먼저 다시 연다 */
+  | "request_closed"
+  /** 닫히지 않은 요청을 다시 열려 했다 */
+  | "request_not_closed"
+  /**
+   * 끝내기로 정한 요청에 다른 이유로 닫거나 다시 끝내기로 정하려 했거나, 그 결정을 가리키지 않고 닫으려 했거나,
+   * 요청자나 넘겨받는 쪽을 바꾸려 했다. 먼저 사유를 거둔다. 어긋난 값이 있으면 `fields`에 있다
+   */
+  | "ending_in_effect"
+  /** 가리킨 끝내기로 한 사유가 그 요청의 지금 결정이 아니다. 거뒀거나, 다시 정했거나, 끝내기로 정한 적이 없다 */
+  | "ending_not_current"
+  /** 끝내기로 정한 요청의 작업에만 할 수 있는 쓰기다 */
+  | "ending_required"
+  /** 철회는 한 번에 닫을 수 없다. 끝내기로 정한 뒤에 닫는다 */
+  | "withdrawal_requires_ending"
+  /** 요청 아님은 미정인 요청에만 쓴다 */
+  | "not_a_request_requires_undecided"
+  /** 맡지 않음과 이관은 요청자가 정해져 있어야 한다 */
+  | "requester_required"
+  /** 닫는 데 필요한 확인이 빠졌다. 빠진 확인은 `fields`에 있다 */
+  | "confirmation_missing"
+  /** 그 이유에 필요하지 않거나 이미 채운 확인을 채우려 했다. 그 확인은 `fields`에 있다 */
+  | "confirmation_not_needed"
+  /** 사용자의 결정이나 직접 확인이 든 사유나 닫힘을 비서가 거두거나 다시 열려 했다 */
+  | "user_decision_protected";
 
 /** 계약을 어긴 호출에 던지는 오류. 거부된 쓰기는 아무것도 바꾸지 않는다. */
 export class LedgerError extends Error {

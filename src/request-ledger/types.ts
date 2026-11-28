@@ -1,3 +1,5 @@
+import type { ConfirmationKind } from "./confirmation.ts";
+
 /** 현재 시각. 테스트에서 고정할 수 있게 원장을 열 때 주입한다. 저장할 때는 UTC, 마이크로초 여섯 자리로 바꾼다. */
 export type Clock = () => Date;
 
@@ -109,10 +111,31 @@ export type ChangeTarget = { readonly kind: ChangeTargetKind; readonly id: strin
  * 쓰기에 다는 근거 한 건. 판본은 기록이 아니라 판본을 가리켜, 원본이 나중에 바뀌어도 판단할 때 본 내용이 남는다.
  * 비서의 쓰기에는 판본만 달 수 있고, 사용자 확인과 확인할 사항의 답은 사용자의 쓰기에만 붙는다.
  * 보고 근거(`artifact`)는 맡긴 일을 다루는 단계에서 더한다.
+ * 사용자 확인이 어느 확인의 것인지는 그 근거를 단 확인으로 정해지므로 쓰기에 달 때는 적지 않는다.
+ * 저장된 근거 참조(`EvidenceRef`)를 그대로 다시 달 수 없게, 원장이 적는 항목은 타입에서 막는다.
+ */
+export type EvidenceInput =
+  | { readonly kind: "revision"; readonly revisionId: string }
+  | {
+      readonly kind: "user_confirmation";
+      readonly confirmation?: never;
+      readonly partyKey?: never;
+    }
+  | { readonly kind: "answer"; readonly openItemId: string };
+
+/**
+ * 저장하고 변경 이력에 남기는 근거 참조 한 건. 쓰기에 단 근거(`EvidenceInput`)를 원장이 확인해 이 형태로 적는다.
+ * 닫힘의 확인을 직접 채운 사용자 확인에는 어느 확인인지와, 사람마다 채우는 확인이면 그 사람의 주체 키를 원장이 적는다.
  */
 export type EvidenceRef =
   | { readonly kind: "revision"; readonly revisionId: string }
-  | { readonly kind: "user_confirmation" }
+  | {
+      readonly kind: "user_confirmation";
+      /** 닫힘의 확인을 직접 채운 것이면 어느 확인인지. */
+      readonly confirmation?: ConfirmationKind;
+      /** 사람마다 채우는 확인이면 그 사람의 주체 키. */
+      readonly partyKey?: string;
+    }
   | { readonly kind: "answer"; readonly openItemId: string };
 
 /** 변경 이력 한 건. 쓰기 하나가 대상 하나에 남긴 것이고, 한 번 남기면 고치거나 지우지 않는다. */

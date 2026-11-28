@@ -39,6 +39,32 @@ export function hasLaterRevision(
   return revisionTimes.some((time) => isLaterRevision(time, correctedAt, reflectedAt));
 }
 
+/** 사용자가 되돌린 뒤에 비서가 같은 결정을 다시 세울 때, 단 근거가 그 조건을 채우는지. */
+export type SinceRevert =
+  /** 되돌린 시각보다 뒤이고, 사용자가 되돌린 결정에 달았던 것이 아닌 근거가 있다. */
+  | "new_evidence"
+  /** 되돌린 시각보다 뒤인 근거가 없다. */
+  | "none_after"
+  /** 되돌린 시각보다 뒤인 근거가 사용자가 되돌린 결정에 달았던 것뿐이다. */
+  | "only_overruled";
+
+/**
+ * 사용자가 결정을 되돌린 뒤에 단 근거 가운데 적어도 하나가 되돌린 시각보다 뒤인지 가린다.
+ * 사용자가 되돌린 결정에 달았던 근거(`overruled`)는 시각이 어떻게 적혀 있든 이 하나로 세지 않는다.
+ * 작업의 완료(사용자가 상태를 바로잡은 시각)와 요청의 닫기·끝내기로 정하기(사용자가 되돌린 시각)가 함께 쓴다.
+ */
+export function evidenceSinceRevert(
+  evidence: readonly { readonly id: string; readonly at: string }[],
+  revertedAt: string,
+  overruled: ReadonlySet<string>,
+): SinceRevert {
+  const later = evidence.filter((item) => isAfter(item.at, revertedAt));
+  if (later.length === 0) {
+    return "none_after";
+  }
+  return later.every((item) => overruled.has(item.id)) ? "only_overruled" : "new_evidence";
+}
+
 /** 근거들 가운데 가장 늦은 시각. 없으면 null. */
 export function latestOf(times: readonly string[]): string | null {
   return times.reduce<string | null>(

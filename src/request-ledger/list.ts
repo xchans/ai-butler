@@ -1,10 +1,14 @@
-// 목록 조회. 열린 요청을 계산한 상태, 차례, 표시와 함께 정해진 순서로 돌려준다.
+// 목록 조회. 열린 요청(또는 닫힌 요청)을 계산한 상태, 차례, 표시와 함께 정해진 순서로 돌려준다.
 // 웹 화면과 스킬이 같은 순서를 보도록 순서는 원장이 정한다.
 import type { Row } from "./changes.ts";
+import { CLOSED_REASONS, type ClosedReason } from "./confirmation.ts";
 import { inReadTransaction, type LedgerDb } from "./db.ts";
 import type { TaskDisplay } from "./display.ts";
 import { LedgerError } from "./errors.ts";
 import {
+  type ClosureView,
+  closingViews,
+  type EndingView,
   type HoldView,
   holdView,
   nullableText,
@@ -19,14 +23,19 @@ import type { TaskStatus } from "./task.ts";
 import type { Party } from "./types.ts";
 import type { PriorityLevel, PromisedOutcome } from "./value.ts";
 
-/** 목록을 거를 수 있는 요청의 상태. 열린 요청의 상태인 접수와 진행 중이다. */
-const LISTED_STATES = ["open", "in_progress"] as const satisfies readonly RequestState[];
+/** 목록을 거를 수 있는 요청의 상태. */
+const LISTED_STATES = ["open", "in_progress", "done"] as const satisfies readonly RequestState[];
 
 export type ListRequestsFilter = {
   /** 내 차례인 요청만. true만 받는다. 없으면 차례로 거르지 않는다. */
   readonly myTurn?: true;
-  /** 이 상태인 요청만. */
+  /**
+   * 이 상태인 요청만. 닫힘(`done`)이면 닫힌 요청의 목록이다.
+   * 상태도 닫힌 이유도 적지 않으면 열린 요청(접수와 진행 중)의 목록이다.
+   */
   readonly state?: (typeof LISTED_STATES)[number];
+  /** 이 이유로 닫힌 요청만. 닫힌 요청의 목록이 된다. 열린 요청의 상태와 함께 적을 수 없다. */
+  readonly closedReason?: ClosedReason;
 };
 
 /** 목록에 나오는 작업 하나. 작업별 표시다. */
@@ -62,6 +71,10 @@ export type RequestSummary = {
   readonly progress: string | null;
   /** 요청의 상태. */
   readonly state: RequestState;
+  /** 끝내기로 한 사유. 식별자, 사유, 넘겨받는 쪽, 정한 시각, 채운 확인과 남은 확인이다. 없으면 null. */
+  readonly ending: EndingView | null;
+  /** 닫힘. 닫힌 이유와 채워진 확인이다. 열린 요청이면 null. */
+  readonly closure: ClosureView | null;
   /** 요청의 차례. */
   readonly turn: readonly Party[];
   /** 내 차례인 요청인지. */
@@ -100,7 +113,7 @@ const LIST_ORDER = `
 function summary(db: LedgerDb, row: Row): RequestSummary {
   const id = String(row.id);
   // 상태, 차례, 표시는 저장하지 않는다. 요청 조회와 같은 계산으로 구한다.
-  const rows = readRequestRows(db, id);
+  const rows = readRequestRows(db, row);
   const standing = standingOf(rows);
   return {
     id,
@@ -115,6 +128,7 @@ function summary(db: LedgerDb, row: Row): RequestSummary {
     order: typeof row.user_order === "number" ? row.user_order : null,
     progress: nullableText(row.progress),
     state: standing.state,
+    ...closingViews(db, rows),
     turn: standing.turn,
     myTurn: standing.myTurn,
     nextTaskUndecided: standing.nextTaskUndecided,
@@ -137,12 +151,12 @@ function summary(db: LedgerDb, row: Row): RequestSummary {
 }
 
 /**
- * 요청의 목록을 정해진 순서로 돌려준다. 내 차례인 것만, 상태별로 거를 수 있다.
+ * 요청의 목록을 정해진 순서로 돌려준다. 열린 요청의 목록과 닫힌 요청의 목록을 따로 조회한다.
+ * 내 차례인 것만, 상태별로, 닫힌 이유별로 거를 수 있다.
  * 조회 한 번은 한 시점의 값을 돌려준다. 조회하는 사이에 다른 프로세스가 쓴 것이 섞이지 않는다.
- * 닫힌 요청의 목록과 닫힌 이유로 거르기는 닫기를 만드는 단계에서 더한다.
  */
 export function listRequests(db: LedgerDb, filter: ListRequestsFilter = {}): RequestSummary[] {
-  const fields = checkedFields(filter, "listRequests의 인자", ["myTurn", "state"]);
+  const fields = checkedFields(filter, "listRequests의 인자", ["myTurn", "state", "closedReason"]);
   if (fields.myTurn !== undefined && fields.myTurn !== true) {
     throw new LedgerError(
       "invalid_argument",
@@ -151,10 +165,27 @@ export function listRequests(db: LedgerDb, filter: ListRequestsFilter = {}): Req
   }
   const state =
     fields.state === undefined ? undefined : oneOf(fields.state, "state", LISTED_STATES);
+  const closedReason =
+    fields.closedReason === undefined
+      ? undefined
+      : oneOf(fields.closedReason, "closedReason", CLOSED_REASONS);
+  if (closedReason !== undefined && state !== undefined && state !== "done") {
+    throw new LedgerError(
+      "invalid_argument",
+      "닫힌 이유(closedReason)로 거르는 것은 닫힌 요청의 목록이다. 열린 요청의 상태와 함께 적을 수 없다",
+    );
+  }
+  // 닫혔는지는 저장하는 값이므로 읽을 때 가른다. 닫힌 이유가 비어 있으면 열린 요청이다.
+  const closed = state === "done" || closedReason !== undefined;
+  const where = !closed
+    ? "closed_reason IS NULL"
+    : closedReason === undefined
+      ? "closed_reason IS NOT NULL"
+      : "closed_reason = ?";
   return inReadTransaction(db, () =>
     db
-      .prepare(`SELECT * FROM requests ORDER BY ${LIST_ORDER}`)
-      .all()
+      .prepare(`SELECT * FROM requests WHERE ${where} ORDER BY ${LIST_ORDER}`)
+      .all(...(closedReason === undefined ? [] : [closedReason]))
       .map((row) => summary(db, row))
       .filter(
         (request) =>

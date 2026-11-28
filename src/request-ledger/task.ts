@@ -8,10 +8,12 @@ import {
   evidenceJson,
   FINISH_EVIDENCE_SQL,
   finishAction,
+  overruledIds,
+  timedEvidence,
 } from "./evidence.ts";
 import { checkedFields, distinctTexts, oneOf, optionalText, requiredText } from "./input.ts";
 import { existingRequest, existingTask } from "./lookup.ts";
-import { anyAfter, hasLaterRevision, isAfter } from "./ordering.ts";
+import { anyAfter, evidenceSinceRevert, hasLaterRevision } from "./ordering.ts";
 import { checkedParty, sameParty } from "./party.ts";
 import type { WriteGrounds } from "./request.ts";
 import { readUserTurn, turnReleasedByRevision, type UserTurn, userTurnSnapshot } from "./turn.ts";
@@ -681,19 +683,18 @@ export function completeTask(scope: WriteScope, input: CompleteTaskInput): void 
     // 완료의 상태 검사. 그 값에 마지막으로 반영된 근거와는 비교하지 않는다.
     const correctedAt = readFact(row, "status").correctedAt;
     if (correctedAt !== null) {
-      const later = evidence.revisions.filter((revision) =>
-        isAfter(revision.originalAt, correctedAt),
+      const since = evidenceSinceRevert(
+        timedEvidence(evidence),
+        correctedAt,
+        overruledIds(overruledEvidence(row)),
       );
-      const overruled = new Set(
-        overruledEvidence(row).flatMap((ref) => (ref.kind === "revision" ? [ref.revisionId] : [])),
-      );
-      if (later.length === 0) {
+      if (since === "none_after") {
         throw new LedgerError(
           "evidence_too_early",
           "사용자가 그 작업의 상태를 바로잡았으면 완료의 근거 가운데 적어도 하나는 시각이 그 뒤여야 한다",
         );
       }
-      if (later.every((revision) => overruled.has(revision.revisionId))) {
+      if (since === "only_overruled") {
         throw new LedgerError(
           "evidence_overruled",
           "사용자가 되돌린 완료나 취소에 달았던 근거만으로는 다시 완료로 쓸 수 없다",

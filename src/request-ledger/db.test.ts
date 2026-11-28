@@ -12,6 +12,8 @@ import { BUSY_TIMEOUT_MS, openDb, resolveLedgerPath } from "./db.ts";
 import { LedgerError } from "./errors.ts";
 import { openLedger } from "./index.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
+import { createRequest } from "./request.ts";
+import { addTask } from "./task.ts";
 import { createCurrentFileWithoutWal, makeTempDir, permissionBits } from "./test-support.ts";
 import type { Actor } from "./types.ts";
 
@@ -131,11 +133,13 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
        VALUES ('task-1', 'request-none', '2026-03-02T09:00:00.000000Z', 1, '작업', 1, 'todo')`,
     ),
   );
-  // 닫기, 묶음, 맡긴 일의 테이블은 그 작업에서 만든다.
+  // 묶음, 맡긴 일의 테이블은 그 작업에서 만든다.
   assert.deepEqual(
     tableNames(path).filter((name) => name !== "sqlite_sequence"),
     [
       "changes",
+      "confirmations",
+      "endings",
       "holds",
       "links",
       "materials",
@@ -1070,6 +1074,20 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
       ["clearTurn", () => ledger.clearTurn(user, { taskId })],
       ["placeHold", () => ledger.placeHold(user, { requestId, taskId })],
       ["releaseHold", () => ledger.releaseHold(user, { holdId: hold.id })],
+      ["setEnding", () => ledger.setEnding(user, { requestId, endingReason: "withdrawn" })],
+      [
+        "confirmClosure",
+        () =>
+          ledger.confirmClosure(user, {
+            requestId,
+            endingId: "ending-none",
+            confirmation: "decision_delivered",
+          }),
+      ],
+      ["clearEnding", () => ledger.clearEnding(user, { requestId, endingId: "ending-none" })],
+      ["closeRequest", () => ledger.closeRequest(user, { requestId, closedReason: "completed" })],
+      ["reopenRequest", () => ledger.reopenRequest(user, { requestId })],
+      ["setContinue", () => ledger.setContinue(user, { taskId, keepGoing: true })],
       [
         "addRevision",
         () =>
@@ -1610,6 +1628,49 @@ test("S29: 여러 버전이 밀려 있으면 순서대로 올린다", (t) => {
   assert.equal(userVersion(path), MIGRATIONS.length + 2);
   assert.deepEqual(changesSince(upgraded, 0), before);
   upgraded.prepare("INSERT INTO probe (id, note) VALUES (?, ?)").run("p1", "둘 다 적용됐다");
+});
+
+test("S29: 닫기의 테이블이 없던 버전 8의 파일은 데이터를 잃지 않고 올라가고, 그 요청을 끝내기로 정하고 닫을 수 있다", (t) => {
+  const path = join(makeTempDir(t), "ledger.sqlite");
+  // 보류까지 만든 버전의 스키마로 파일을 만들고, 그 버전에 있던 쓰기로 요청과 작업을 넣는다.
+  const old = openDb(path, { migrations: MIGRATIONS.slice(0, 8) });
+  let count = 0;
+  const env = { db: old, clock: fixedClock, newId: () => `old-${++count}` };
+  const { id: requestId } = write(env, user, { action: "createRequest" }, (scope) =>
+    createRequest(scope, { stated: { title: "올리기 전에 등록한 요청" } }),
+  );
+  const { id: taskId } = write(env, user, { action: "addTask" }, (scope) =>
+    addTask(scope, { requestId, work: "올리기 전에 더한 작업", status: "in_progress" }),
+  );
+  const changesBefore = changesSince(old, 0);
+  old.close();
+  assert.equal(userVersion(path), 8);
+  assert.equal(tableNames(path).includes("endings"), false);
+
+  const ledger = openLedger({ path, clock: fixedClock });
+  t.after(() => ledger.close());
+
+  assert.equal(userVersion(path), MIGRATIONS.length);
+  assert.deepEqual(ledger.changesSince(0), changesBefore);
+  // 있던 요청은 끝내기로 한 사유도 닫힘도 없는 열린 요청이고, 작업에는 계속하라는 지시가 없다.
+  const before = ledger.getRequest(requestId);
+  assert.deepEqual(
+    [before.title.value, before.state, before.ending, before.closure],
+    ["올리기 전에 등록한 요청", "in_progress", null, null],
+  );
+  assert.deepEqual(
+    before.tasks.map((task) => [task.id, task.status, task.display]),
+    [[taskId, "in_progress", "actionable"]],
+  );
+  // 올린 파일에서 닫는 데 쓰는 쓰기가 된다.
+  const { id: endingId } = ledger.setEnding(user, { requestId, endingReason: "withdrawn" });
+  assert.equal(ledger.getRequest(requestId).tasks[0]?.display, "must_stop");
+  ledger.closeRequest(user, { requestId, endingId });
+  const closed = ledger.getRequest(requestId);
+  assert.deepEqual(
+    [closed.state, closed.closure?.reason, closed.tasks[0]?.display],
+    ["done", "withdrawn", "closed_remaining"],
+  );
 });
 
 test("S29: 높은 버전의 파일은 열지 않고 오류를 내며 파일을 바꾸지 않는다", (t) => {

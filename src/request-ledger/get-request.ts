@@ -1,15 +1,31 @@
 // 요청 하나를 조회한다. 요청의 값과 거기 딸린 것, 변경 이력을 함께 돌려준다.
 // 쓰기를 더하는 작업이 자기가 더한 것을 여기에 함께 더한다.
 import { type Row, readChanges } from "./changes.ts";
+import {
+  type ClosedReason,
+  type ConfirmationKind,
+  type EndingReason,
+  type FilledBy,
+  neededConfirmations,
+  remainingConfirmations,
+  storedConfirmation,
+} from "./confirmation.ts";
 import { inReadTransaction, type LedgerDb } from "./db.ts";
 import type { TaskDisplay, TaskStanding } from "./display.ts";
+import { storedEnding } from "./ending.ts";
 import { LedgerError } from "./errors.ts";
 import { FINISH_EVIDENCE_SQL, finishAction } from "./evidence.ts";
 import { requiredText } from "./input.ts";
 import type { LinkRole } from "./link.ts";
 import type { OpenItemKind } from "./open-item.ts";
 import { storedParty } from "./party.ts";
-import { type RequestState, readRequestRows, standingOf, taskStandingIn } from "./status.ts";
+import {
+  type RequestRows,
+  type RequestState,
+  readRequestRows,
+  standingOf,
+  taskStandingIn,
+} from "./status.ts";
 import type { TaskStatus } from "./task.ts";
 import { readUserTurn, type UserTurn } from "./turn.ts";
 import type { Change, EvidenceRef, Party, SetBy } from "./types.ts";
@@ -154,6 +170,55 @@ export type OpenItemView = {
   readonly resolvedAt: string | null;
 };
 
+/** 채운 확인 하나. 근거로 채웠는지 사용자가 확인했는지 구분된다. */
+export type ConfirmationView = {
+  /** 어느 확인인지. */
+  readonly confirmation: ConfirmationKind;
+  /** 사람마다 채우는 확인이면 그 사람. */
+  readonly party: Party | null;
+  /**
+   * 채운 방식. `evidence`이면 근거 판본으로 채운 것이고, `user`이면 사용자가 직접 확인했거나
+   * 확인할 사항의 답으로 채운 것이다. 쓴 주체가 아니다. 사용자가 판본을 내어 채운 확인은 `evidence`다.
+   */
+  readonly filledBy: FilledBy;
+  /** 채운 시각. */
+  readonly filledAt: string;
+  /** 채운 근거. 판본 근거는 판단할 때 본 판본으로 나온다. */
+  readonly evidence: readonly EvidenceView[];
+};
+
+/** 아직 채우지 않은 확인 하나. */
+export type RemainingConfirmationView = {
+  readonly confirmation: ConfirmationKind;
+  readonly party: Party | null;
+};
+
+/** 끝내기로 한 사유. 약속한 결과를 이루지 않고 끝내기로 한 열린 요청에 붙는다. */
+export type EndingView = {
+  /** 이 결정의 식별자. `confirmClosure`, `closeRequest`, `clearEnding`이 이 값으로 결정을 가리킨다. */
+  readonly id: string;
+  readonly reason: EndingReason;
+  /** 이관이면 넘겨받는 쪽. */
+  readonly transferee: Party | null;
+  /** 정한 시각. */
+  readonly decidedAt: string;
+  /** 지금까지 채운 확인들. 채운 순서다. */
+  readonly filled: readonly ConfirmationView[];
+  /** 남은 확인들. 모두 채워지면 요청이 닫힌다. */
+  readonly remaining: readonly RemainingConfirmationView[];
+};
+
+/** 닫힘. 닫힌 이유와 닫는 데 채운 확인이다. */
+export type ClosureView = {
+  readonly reason: ClosedReason;
+  /** 닫힌 시각. */
+  readonly closedAt: string;
+  /** 이관으로 닫혔을 때 넘겨받은 쪽. */
+  readonly transferee: Party | null;
+  /** 채워진 확인들. 채운 순서다. */
+  readonly confirmations: readonly ConfirmationView[];
+};
+
 export type MaterialView = {
   readonly id: string;
   /** 작업에 붙였으면 그 작업. */
@@ -182,16 +247,20 @@ export type RequestView = {
   readonly order: number | null;
   /** 진척. 지금 어디까지 왔는지. */
   readonly progress: string | null;
-  /** 요청의 상태. 접수와 진행 중은 작업에서 계산한 값이다. */
+  /** 요청의 상태. 접수와 진행 중은 작업과 끝내기로 한 사유에서 계산한 값이다. */
   readonly state: RequestState;
+  /** 끝내기로 한 사유. 끝내기로 정하지 않았거나 닫힌 요청이면 null. */
+  readonly ending: EndingView | null;
+  /** 닫힘. 열린 요청이면 null. */
+  readonly closure: ClosureView | null;
   /**
    * 요청의 차례. 끝나지 않은 작업들의 차례를 작업의 순서대로 모은 것이고, 같은 주체는 한 번만 나온다.
-   * 풀리지 않은 질문이나 승인이 있으면 사용자가 더해진다.
+   * 풀리지 않은 질문이나 승인이 있는 열린 요청이면 사용자가 더해진다.
    */
   readonly turn: readonly Party[];
   /** 내 차례인 요청인지. 요청의 차례에 사용자가 들어 있다. */
   readonly myTurn: boolean;
-  /** 다음 작업 미정. 끝나지 않은 작업이 없다. */
+  /** 다음 작업 미정. 열린 요청에 끝나지 않은 작업이 없고 끝내기로 정하지도 않았다. */
   readonly nextTaskUndecided: boolean;
   /** 작업들. 더한 순서다. */
   readonly tasks: readonly TaskView[];
@@ -238,12 +307,8 @@ function revisionView(row: Row): RevisionView {
   };
 }
 
-/** 그 작업의 지금 완료나 취소를 쓴 변경 이력에서 근거를 읽어, 판단할 때 본 내용으로 돌려준다. */
-function finishEvidence(db: LedgerDb, task: Row): EvidenceView[] {
-  const refs = db
-    .prepare(FINISH_EVIDENCE_SQL)
-    .all(Number(task.finished_seq), String(task.id), finishAction(task.status))
-    .flatMap((row) => JSON.parse(String(row.evidence)) as EvidenceRef[]);
+/** 저장한 근거 참조들을 조회에 내보낼 모습으로 바꾼다. 판본 근거는 판단할 때 본 내용으로 돌려준다. */
+function evidenceViews(db: LedgerDb, refs: readonly EvidenceRef[]): EvidenceView[] {
   return refs.map((ref): EvidenceView => {
     if (ref.kind === "revision") {
       // 판본은 고치거나 지우지 않으므로, 원본의 새 판본이 들어와도 이 내용은 바뀌지 않는다.
@@ -256,6 +321,65 @@ function finishEvidence(db: LedgerDb, task: Row): EvidenceView[] {
     }
     return { kind: "user_confirmation" };
   });
+}
+
+/** 그 작업의 지금 완료나 취소를 쓴 변경 이력에서 근거를 읽어, 판단할 때 본 내용으로 돌려준다. */
+function finishEvidence(db: LedgerDb, task: Row): EvidenceView[] {
+  const refs = db
+    .prepare(FINISH_EVIDENCE_SQL)
+    .all(Number(task.finished_seq), String(task.id), finishAction(task.status))
+    .flatMap((row) => JSON.parse(String(row.evidence)) as EvidenceRef[]);
+  return evidenceViews(db, refs);
+}
+
+/**
+ * 끝내기로 한 사유와 닫힘. 요청 조회와 목록이 함께 쓴다.
+ * 끝내기로 정한 요청이면 사유와 채운 확인, 남은 확인이, 닫힌 요청이면 닫힌 이유와 채워진 확인이 나온다.
+ */
+export function closingViews(
+  db: LedgerDb,
+  rows: RequestRows,
+): { readonly ending: EndingView | null; readonly closure: ClosureView | null } {
+  const filled = rows.confirmations.map(storedConfirmation);
+  const views = filled.map(
+    (done): ConfirmationView => ({
+      confirmation: done.kind,
+      party: done.party,
+      filledBy: done.filledBy,
+      filledAt: done.filledAt,
+      evidence: evidenceViews(db, done.evidence),
+    }),
+  );
+  const { request } = rows;
+  if (request.closed_reason !== null) {
+    return {
+      ending: null,
+      closure: {
+        reason: request.closed_reason as ClosedReason,
+        closedAt: String(request.closed_at),
+        transferee: storedParty(request.closed_transferee),
+        confirmations: views,
+      },
+    };
+  }
+  if (rows.ending === undefined) {
+    return { ending: null, closure: null };
+  }
+  const ending = storedEnding(rows.ending);
+  return {
+    ending: {
+      id: ending.id,
+      reason: ending.reason,
+      transferee: ending.transferee,
+      decidedAt: ending.decidedAt,
+      filled: views,
+      // 끝내기로 한 사유에는 사람마다 채우는 확인이 없다.
+      remaining: remainingConfirmations(neededConfirmations(ending.reason, []), filled).map(
+        (slot) => ({ confirmation: slot.kind, party: slot.party }),
+      ),
+    },
+    closure: null,
+  };
 }
 
 function taskView(
@@ -375,7 +499,7 @@ function readRequest(db: LedgerDb, requestId: string): RequestView {
   const recordIds = [...new Set(links.map((link) => String(link.record_id)))];
   const changes = readChanges(db, REQUEST_CHANGES, id);
   // 상태, 차례, 표시는 저장하지 않는다. 목록 조회와 같은 계산으로 구한다.
-  const rows = readRequestRows(db, id);
+  const rows = readRequestRows(db, row);
   const standing = standingOf(rows);
   return {
     id,
@@ -390,6 +514,7 @@ function readRequest(db: LedgerDb, requestId: string): RequestView {
     order: typeof row.user_order === "number" ? row.user_order : null,
     progress: nullableText(row.progress),
     state: standing.state,
+    ...closingViews(db, rows),
     turn: standing.turn,
     myTurn: standing.myTurn,
     nextTaskUndecided: standing.nextTaskUndecided,

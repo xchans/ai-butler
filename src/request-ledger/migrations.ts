@@ -330,6 +330,35 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX holds_by_request ON holds (request_id);
     `,
   },
+  {
+    // 데이터 모델의 "닫기". 끝내기로 한 사유는 요청마다 많아야 한 줄이고, 거두거나 닫으면 줄을 지운다.
+    // 확인은 끝내기로 정한 요청에 지금까지 채운 것과, 닫힌 요청을 닫는 데 채운 것이다.
+    name: "끝내기로 한 사유와 확인",
+    sql: `
+      CREATE TABLE endings (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE REFERENCES requests (id),
+        reason TEXT NOT NULL CHECK (reason IN ('withdrawn', 'declined', 'transferred')),
+        transferee TEXT,
+        decided_at TEXT NOT NULL,
+        decided_seq INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE confirmations (
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        kind TEXT NOT NULL
+          CHECK (kind IN ('outcome_achieved', 'result_delivered', 'withdrawn_by_requester',
+                          'user_decided', 'decision_delivered', 'handover_accepted')),
+        party_key TEXT NOT NULL,
+        party TEXT,
+        filled_by TEXT NOT NULL CHECK (filled_by IN ('evidence', 'user')),
+        evidence TEXT NOT NULL,
+        evidence_at TEXT,
+        filled_at TEXT NOT NULL,
+        PRIMARY KEY (request_id, kind, party_key)
+      ) STRICT;
+    `,
+  },
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

@@ -8,6 +8,7 @@ import type {
   Change,
   ChangeTarget,
   Clock,
+  EvidenceRef,
   JsonValue,
   NewId,
   WriteAction,
@@ -70,6 +71,12 @@ export type WriteScope = {
    * 아무것도 바꾸지 않은 쓰기는 변경 이력을 남기지 않으므로 이 순번을 쓰지 않는다.
    */
   readonly seq: number;
+  /**
+   * 확인할 사항에 답하면서 값을 바꾸는 쓰기이면 그 답. 그 밖의 쓰기에는 없다(null).
+   * 그 쓰기가 남기는 변경 이력에는 이 답이 근거로 붙는다. 닫힘의 확인을 채우는 쓰기는, 근거를 따로 달지 않은 확인을
+   * 이 답으로 채운다.
+   */
+  readonly answer: EvidenceRef | null;
   /** 새 식별자를 만든다. */
   newId(): string;
   /** 값을 쓴다. */
@@ -183,6 +190,7 @@ export function write<T>(
         reason,
         at,
         seq,
+        answer: null,
         newId() {
           assertOpen();
           return env.newId();

@@ -1,4 +1,5 @@
 // 작업 12와 13 가운데 목록 조회를 확인한다. S14의 거르기, S15, S16, S41의 목록 부분, S12와 S39의 내 차례인 요청.
+// 닫힌 요청의 목록은 작업 15와 16이 더했다. 닫힌 이유별 구분(S19)은 reopen.test.ts에서 더 확인한다.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -93,6 +94,8 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
       order: null,
       progress: "원인 확인, 변경 대상 목록 대기 중",
       state: "in_progress",
+      ending: null,
+      closure: null,
       // 끝나지 않은 작업들의 차례에, 풀리지 않은 질문 때문에 사용자가 더해졌다.
       turn: [csTeam, me],
       myTurn: true,
@@ -382,13 +385,67 @@ test("S12, S39: 목록을 내 차례인 요청만으로 거를 수 있다", (t) 
   ]);
 });
 
+test("S14, S19: 닫힌 요청은 열린 요청의 목록에 나오지 않고 따로 조회하며, 닫힌 목록도 같은 순서로 나온다", (t) => {
+  const { ledger } = openTestLedger(t);
+  const create = (title: string, urgency: "high" | "low") =>
+    ledger.createRequest(triage, { decided: { title, urgency } }).id;
+  const open = create("열린 요청", "low");
+  const lowClosed = create("닫힌 요청, 긴급도 낮음", "low");
+  const highClosed = create("닫힌 요청, 긴급도 높음", "high");
+  const ending = create("끝내기로 정한 요청", "high");
+  ledger.addTask(triage, { requestId: lowClosed, work: "원인 조사", assignee: me });
+  ledger.closeRequest(user, { requestId: lowClosed, closedReason: "completed" });
+  ledger.closeRequest(user, { requestId: highClosed, closedReason: "completed" });
+  const { id: endingId } = ledger.setEnding(user, { requestId: ending, endingReason: "withdrawn" });
+
+  // 적지 않으면 열린 요청의 목록이다. 끝내기로 정한 요청은 닫기 전까지 진행 중인 열린 요청이다.
+  assert.deepEqual(
+    ledger.listRequests().map((request) => [request.id, request.state, request.ending?.id ?? null]),
+    [
+      [ending, "in_progress", endingId],
+      [open, "open", null],
+    ],
+  );
+  assert.deepEqual(titles(ledger, { state: "open" }), ["열린 요청"]);
+  assert.deepEqual(titles(ledger, { state: "in_progress" }), ["끝내기로 정한 요청"]);
+  // 닫힌 요청의 목록도 긴급도, 중요도, 기한, 접수 시각 순이다.
+  assert.deepEqual(titles(ledger, { state: "done" }), [
+    "닫힌 요청, 긴급도 높음",
+    "닫힌 요청, 긴급도 낮음",
+  ]);
+  const [, low] = ledger.listRequests({ state: "done" });
+  assert.deepEqual(
+    [low?.id, low?.state, low?.closure?.reason, low?.ending, low?.myTurn, low?.nextTaskUndecided],
+    [lowClosed, "done", "completed", null, false, false],
+  );
+  // 닫힌 요청의 남은 작업은 목록에서도 닫힌 요청의 남은 작업으로 차례 없이 나온다.
+  assert.deepEqual(
+    low?.tasks.map((task) => [task.display, task.turn]),
+    [["closed_remaining", null]],
+  );
+
+  // 끝내기로 정한 요청을 닫으면 닫힌 목록으로 옮겨 간다.
+  ledger.closeRequest(user, { requestId: ending, endingId });
+  assert.deepEqual(titles(ledger), ["열린 요청"]);
+  assert.deepEqual(titles(ledger, { closedReason: "withdrawn" }), ["끝내기로 정한 요청"]);
+  assert.deepEqual(titles(ledger, { closedReason: "completed" }), [
+    "닫힌 요청, 긴급도 높음",
+    "닫힌 요청, 긴급도 낮음",
+  ]);
+  assert.deepEqual(titles(ledger, { closedReason: "transferred" }), []);
+});
+
 test("목록의 거르는 조건이 틀리면 거부된다", (t) => {
   const { ledger } = openTestLedger(t);
   ledger.createRequest(triage, { decided: { title: "환불 지연 문의 대응" } });
 
   for (const filter of [
-    { state: "done" },
     { state: "waiting" },
+    { state: "closed" },
+    { closedReason: "expired" },
+    // 닫힌 이유로 거르는 것은 닫힌 요청의 목록이다. 열린 요청의 상태와 함께 적을 수 없다.
+    { state: "open", closedReason: "completed" },
+    { state: "in_progress", closedReason: "withdrawn" },
     { myTurn: false },
     { myTurn: "yes" },
     { closed: true },

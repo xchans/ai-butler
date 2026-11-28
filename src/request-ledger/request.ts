@@ -6,7 +6,7 @@ import { checkedFields, distinctOneOf, distinctTexts, type Fields } from "./inpu
 import { connectRecord } from "./link.ts";
 import { existingRecord, existingRequest } from "./lookup.ts";
 import { wroteAfter } from "./ordering.ts";
-import type { EvidenceRef, JsonValue, Party, TimeInput } from "./types.ts";
+import type { EvidenceInput, JsonValue, Party, TimeInput } from "./types.ts";
 import {
   assistantWrites,
   EMPTY_VALUE,
@@ -16,6 +16,7 @@ import {
   type RequestValueName,
   readValue,
   reflectedEvidenceAt,
+  sameValue,
   sameValueState,
   storedValue,
   userWrites,
@@ -62,7 +63,7 @@ export type CreateRequestResult = {
  * 그때 단 근거가 그 값에 반영된 근거가 된다.
  */
 export type WriteGrounds = {
-  readonly evidence?: readonly EvidenceRef[];
+  readonly evidence?: readonly EvidenceInput[];
 };
 
 export type UpdateRequestInput = WriteGrounds & {
@@ -227,6 +228,24 @@ function writeRequestValues(scope: WriteScope, writes: ValueWrites): void {
     throw new LedgerError(
       "invalid_argument",
       `값을 쓰면서 그 값의 사용자 지정을 풀 수는 없다 (${conflicting.join(", ")})`,
+    );
+  }
+  // 끝내기로 정한 동안에는 요청자를 바꿀 수 없다. 채운 확인이 그 요청자에 대한 것이기 때문이다.
+  // 같은 주체를 이름 표기만 다르게 쓴 것은 같은 값이어서 막지 않는다.
+  const requester = writes.values.find(([name]) => name === "requester");
+  if (
+    requester !== undefined &&
+    !sameValue(
+      "requester",
+      storedValue("requester", requester[1]),
+      readValue(row, "requester").value,
+    ) &&
+    scope.get("SELECT 1 FROM endings WHERE request_id = ?", requestId) !== undefined
+  ) {
+    throw new LedgerError(
+      "ending_in_effect",
+      "끝내기로 정한 동안에는 요청자를 바꿀 수 없다. 먼저 사유를 거두고 다시 정한다",
+      ["requester"],
     );
   }
   // 제목을 마지막으로 쓴 뒤에 그 요청에 기록이 연결됐거나 작업이 더해졌는지. 순번으로 가린다.
