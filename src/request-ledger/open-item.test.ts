@@ -5,8 +5,10 @@ import { LedgerError, openLedger } from "./index.ts";
 import {
   at,
   jiwon,
+  lastWriteSeq,
   minsu,
   openTestLedger,
+  plainOpenItem,
   rejectsWith,
   stored,
   triage,
@@ -29,6 +31,7 @@ test("S39: 확인할 사항은 비서만 남기고, 요청 조회에 종류, 내
     content: "환불 대상에 2월 결제분도 넣을까요?",
     options: ["넣는다", "3월분만"],
   });
+  const questionSeq = lastWriteSeq(ledger);
   // 승인은 확인할 사항의 한 종류다.
   const approval = ledger.raiseOpenItem(verifier, {
     requestId,
@@ -36,6 +39,7 @@ test("S39: 확인할 사항은 비서만 남기고, 요청 조회에 종류, 내
     kind: "approval",
     content: "운영 DB의 환불 상태를 바꿔도 될까요?",
   });
+  const approvalSeq = lastWriteSeq(ledger);
 
   assert.deepEqual(ledger.getRequest(requestId).openItems, [
     {
@@ -48,6 +52,7 @@ test("S39: 확인할 사항은 비서만 남기고, 요청 조회에 종류, 내
       resolved: false,
       answer: null,
       resolvedAt: null,
+      ...plainOpenItem("intake-triage", questionSeq),
     },
     {
       id: approval.id,
@@ -59,6 +64,7 @@ test("S39: 확인할 사항은 비서만 남기고, 요청 조회에 종류, 내
       resolved: false,
       answer: null,
       resolvedAt: null,
+      ...plainOpenItem("progress-verification", approvalSeq),
     },
   ]);
   // 남긴 모듈은 변경 이력의 주체에 있다.
@@ -417,6 +423,7 @@ test("S5: 비서가 어긋남을 확인할 사항으로 남기면 요청 조회�
     kind: "mismatch",
     content: "완료로 표시됐지만 요청자는 아직 답을 못 받았다고 한다",
   });
+  const mismatchSeq = lastWriteSeq(ledger);
 
   const request = ledger.getRequest(requestId);
   assert.equal(request.tasks[0]?.completion?.confirmed, "user_marked");
@@ -431,6 +438,7 @@ test("S5: 비서가 어긋남을 확인할 사항으로 남기면 요청 조회�
       resolved: false,
       answer: null,
       resolvedAt: null,
+      ...plainOpenItem("progress-verification", mismatchSeq),
     },
   ]);
 });

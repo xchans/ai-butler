@@ -14,14 +14,17 @@ import {
   storedConfirmation,
 } from "./confirmation.ts";
 import { inReadTransaction, type LedgerDb } from "./db.ts";
+import { type DirectionView, directionViews } from "./direction.ts";
 import type { TaskDisplay, TaskStanding } from "./display.ts";
 import { storedEnding } from "./ending.ts";
 import { LedgerError } from "./errors.ts";
 import { FINISH_EVIDENCE_SQL, finishAction } from "./evidence.ts";
 import { requiredText } from "./input.ts";
 import type { LinkRole } from "./link.ts";
-import type { OpenItemKind } from "./open-item.ts";
+import type { AnswerKind, OpenItemKind, OpenItemPermit } from "./open-item.ts";
 import { storedParty } from "./party.ts";
+import { type PlanView, planBasisSeq, planViews } from "./plan.ts";
+import { undeliveredAnswers } from "./relay.ts";
 import {
   type RequestRows,
   type RequestState,
@@ -98,7 +101,13 @@ export type LinkView = {
 export type EvidenceView =
   | { readonly kind: "revision"; readonly revision: RevisionView }
   | { readonly kind: "user_confirmation" }
-  | { readonly kind: "answer"; readonly openItemId: string; readonly answer: string | null }
+  | {
+      readonly kind: "answer";
+      readonly openItemId: string;
+      readonly answer: string | null;
+      /** 대상을 적은 승인의 답이면 승인인지 거절인지. 그 밖의 답에는 없다. */
+      readonly answerKind?: AnswerKind;
+    }
   | { readonly kind: "artifact"; readonly artifact: ArtifactView };
 
 /** 완료나 취소를 쓴 내용. */
@@ -217,10 +226,34 @@ export type OpenItemView = {
   readonly raisedAt: string;
   /** 풀렸는지. */
   readonly resolved: boolean;
-  /** 사용자의 답. */
+  /** 사용자의 답. 대상을 적은 승인에는 덧붙인 글이고, 글 없이 답했으면 null이다. */
   readonly answer: string | null;
   /** 푼 시각. */
   readonly resolvedAt: string | null;
+  /** 풀리지 않은 것, 사용자가 답한 것, 비서가 거둔 것 가운데 하나. */
+  readonly state: "unresolved" | "answered" | "voided";
+  /** 남긴 모듈과 남긴 쓰기 순번. */
+  readonly raisedBy: string;
+  readonly raisedSeq: number;
+  /** 답한 쓰기 순번. 답하지 않았으면 null. */
+  readonly resolvedSeq: number | null;
+  /** 이 확인할 사항을 남기게 한 원인. 원인 없이 남겼으면 null. */
+  readonly cause: string | null;
+  /** 나온 보고. */
+  readonly reportId: string | null;
+  /** 질문이 보고 대신 가리키는 배정과 확인 내용. */
+  readonly assignmentId: string | null;
+  readonly checkId: string | null;
+  /** 승인의 대상 팀원, 또는 질문에 적은 팀원. */
+  readonly teammate: Party | null;
+  /** 승인의 대상 허용 항목들, 또는 질문에 적은 허용 항목들. */
+  readonly permits: readonly OpenItemPermit[] | null;
+  /** 대상을 적은 승인의 답이 승인인지 거절인지. 그 밖에는 null. */
+  readonly answerKind: AnswerKind | null;
+  /** 거둔 시각, 쓰기 순번, 사유. 거두지 않았으면 null. */
+  readonly voidedAt: string | null;
+  readonly voidedSeq: number | null;
+  readonly voidedReason: string | null;
 };
 
 /** 채운 확인 하나. 근거로 채웠는지 사용자가 확인했는지 구분된다. */
@@ -362,6 +395,20 @@ export type RequestView = {
   readonly delegations: readonly DelegationView[];
   /** 이 요청에 지금 있는 작업의 배정들. 끝났거나 중단된 것도 나온다. 만든 순서다. */
   readonly assignments: readonly AssignmentView[];
+  /** 이 요청에 지금 있는 방향 변경들. 이 요청에 지금 있는 작업에 준 것과 이 요청(합쳐 온 요청 포함)에 준 것이다. 준 순서다. */
+  readonly directions: readonly DirectionView[];
+  /**
+   * 전달하지 않은 답. 출발 배정이 있는 확인할 사항의 답 가운데 아직 전하지 않았고 지금 전달할 배정이 없는 것의 식별자다.
+   * 답한 순서다.
+   */
+  readonly undeliveredAnswers: readonly string[];
+  /** 이 요청(합쳐 온 요청 포함)의 다음 작업 판단의 기록들. 남긴 순서다. */
+  readonly plans: readonly PlanView[];
+  /**
+   * 다음 작업 판단의 기준 순번. 요청의 작업, 맡긴 범위, 약속한 결과가 바뀐 순번과 이 요청의 약속한 일에 대한 가장 나중
+   * 확인 내용의 순번 가운데 가장 큰 값이다. `recordPlan`에 이 값을 넘긴다.
+   */
+  readonly planBasisSeq: number;
   /** 이 요청에 지금 있는 작업과 이 요청(합쳐 온 요청 포함)의 약속한 일에 대한 확인 내용. 남긴 순서다. */
   readonly checks: readonly CheckView[];
   /** 이 요청의 변경 이력. 순번 순서다. */
@@ -408,8 +455,16 @@ function evidenceViews(db: LedgerDb, refs: readonly EvidenceRef[]): EvidenceView
       return { kind: "revision", revision: revisionView(revision as Row) };
     }
     if (ref.kind === "answer") {
-      const openItem = db.prepare("SELECT answer FROM open_items WHERE id = ?").get(ref.openItemId);
-      return { kind: "answer", openItemId: ref.openItemId, answer: nullableText(openItem?.answer) };
+      const openItem = db
+        .prepare("SELECT answer, answer_kind FROM open_items WHERE id = ?")
+        .get(ref.openItemId);
+      const answerKind = nullableText(openItem?.answer_kind) as AnswerKind | null;
+      return {
+        kind: "answer",
+        openItemId: ref.openItemId,
+        answer: nullableText(openItem?.answer),
+        ...(answerKind === null ? {} : { answerKind }),
+      };
     }
     if (ref.kind === "artifact") {
       // 보고 근거도 고치거나 지우지 않으므로 판단할 때 본 내용이 그대로 나온다.
@@ -615,7 +670,27 @@ export function openItemView(item: Row): OpenItemView {
     resolved: item.resolved_at !== null,
     answer: nullableText(item.answer),
     resolvedAt: nullableText(item.resolved_at),
+    state:
+      item.voided_at !== null ? "voided" : item.resolved_at !== null ? "answered" : "unresolved",
+    raisedBy: String(item.raised_by),
+    raisedSeq: Number(item.raised_seq),
+    resolvedSeq: nullableNumber(item.resolved_seq),
+    cause: nullableText(item.cause),
+    reportId: nullableText(item.report_id),
+    assignmentId: nullableText(item.assignment_id),
+    checkId: nullableText(item.check_id),
+    teammate: storedParty(item.teammate),
+    permits:
+      typeof item.permits === "string" ? (JSON.parse(item.permits) as OpenItemPermit[]) : null,
+    answerKind: nullableText(item.answer_kind) as AnswerKind | null,
+    voidedAt: nullableText(item.voided_at),
+    voidedSeq: nullableNumber(item.voided_seq),
+    voidedReason: nullableText(item.voided_reason),
   };
+}
+
+export function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" ? value : null;
 }
 
 /** 그 요청과, 그 요청으로 합쳐진 요청들. 합쳐진 요청에 또 합쳐진 요청도 든다. */
@@ -659,6 +734,8 @@ const REQUEST_CHANGES = `
   OR (target_kind = 'check' AND target_id IN
         (SELECT checks.id FROM checks JOIN tasks ON tasks.id = checks.task_id
           WHERE tasks.request_id = ?1))
+  OR (target_kind = 'direction' AND target_id IN (SELECT id FROM directions WHERE request_id = ?1))
+  OR (target_kind = 'plan' AND target_id IN (SELECT id FROM plans WHERE request_id = ?1))
 `;
 
 /** 변경 이력에 근거로 달린 판본들을 처음 달린 순서로 찾아 내용과 함께 돌려준다. */
@@ -810,6 +887,10 @@ function readRequest(db: LedgerDb, requestId: string): RequestView {
         WHERE tasks.request_id = ?
         ORDER BY assignments.created_seq, assignments.rowid`,
     ).map((assignment) => assignmentView(dbReader(db), assignment)),
+    directions: directionViews(dbReader(db), id),
+    undeliveredAnswers: undeliveredAnswers(dbReader(db), id),
+    plans: planViews(dbReader(db), id),
+    planBasisSeq: planBasisSeq(dbReader(db), id),
     checks: checkViews(db, row),
     changes,
     evidenceRevisions: citedRevisions(db, changes),

@@ -6,6 +6,7 @@ import {
   assignmentDetail,
   assignmentFor,
   coordination,
+  givenDirection,
   lastWriteSeq,
   minsu,
   openTestLedger,
@@ -57,7 +58,9 @@ const permit = {
 } as const;
 
 test("S44: 멈추는 사유는 종류, 사유들, 덧붙인 글, 다음 배정에 더할 허용 항목과 함께 적히고, 적은 뒤에도 배정은 진행 중이며 지시를 더할 수 없다", (t) => {
-  const { ledger, clock, requestId, assignmentId } = setup(t);
+  const { ledger, clock, requestId, taskId, assignmentId } = setup(t);
+  // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+  const delivers = givenDirection(ledger, requestId, taskId);
   clock.set("09:30");
   const result = ledger.requestStop(coordination, {
     assignmentId,
@@ -100,7 +103,13 @@ test("S44: 멈추는 사유는 종류, 사유들, 덧붙인 글, 다음 배정�
   );
   for (const kind of ["relay", "supplement", "status_check"] as const) {
     assert.throws(
-      () => ledger.addInstruction(coordination, { assignmentId, kind, content: "계속해 주세요" }),
+      () =>
+        ledger.addInstruction(coordination, {
+          assignmentId,
+          kind,
+          content: "계속해 주세요",
+          ...(kind === "relay" ? { delivers } : {}),
+        }),
       rejectsWith("stop_requested"),
       kind,
     );
@@ -295,11 +304,13 @@ test("S44: 끝내거나 중단하면 상태와 그 시각이 조회되고, 그�
 });
 
 test("S44: 끝내거나 중단하면서 적은 전하지 못한 지시가 그렇게 조회되고, 다른 배정의 지시나 없는 지시를 적으면 거부된다", (t) => {
-  const { ledger, requestId, assignmentId, instructionId, otherAssignmentId } = setup(t);
+  const { ledger, requestId, taskId, assignmentId, instructionId, otherAssignmentId } = setup(t);
   const { id: relayId } = ledger.addInstruction(coordination, {
     assignmentId,
     kind: "relay",
     content: "환불은 하지 않기로 했어요",
+    // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+    delivers: givenDirection(ledger, requestId, taskId),
   });
   const otherFirst = assignmentOf(ledger, otherAssignmentId).instructions[0]?.id ?? "";
   ledger.requestStop(coordination, { assignmentId, kind: "stop", reasons: ["session_failed"] });
@@ -346,7 +357,9 @@ test("S44: 끝내거나 중단하면서 적은 전하지 못한 지시가 그렇
 
 test("S36, S44: 끝났거나 중단된 배정에 지시는 거부되고, 뒤늦게 온 보고는 남는다", (t) => {
   for (const kind of ["end", "stop"] as const) {
-    const { ledger, clock, assignmentId, otherAssignmentId } = setup(t);
+    const { ledger, clock, requestId, taskId, assignmentId, otherAssignmentId } = setup(t);
+    // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+    const delivers = givenDirection(ledger, requestId, taskId);
     const asked = ledger.addReport(coordination, {
       id: "report-q1",
       assignmentId,
@@ -360,7 +373,7 @@ test("S36, S44: 끝났거나 중단된 배정에 지시는 거부되고, 뒤늦�
       ledger.stopAssignment(coordination, { assignmentId });
     }
     const instructions: [string, Record<string, unknown>][] = [
-      ["relay", { kind: "relay" }],
+      ["relay", { kind: "relay", delivers }],
       ["supplement", { kind: "supplement" }],
       ["status_check", { kind: "status_check" }],
       ["answer", { kind: "answer", reportId: asked.id }],

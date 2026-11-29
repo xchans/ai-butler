@@ -1,5 +1,6 @@
 // 알릴 일. 사용자에게 전할 일이고, 전하는 일은 화면이 한다.
 
+import { bundleBuilder, type CausedResult, existingResult, recalled } from "./cause.ts";
 import type { Row, WriteScope } from "./changes.ts";
 import { inReadTransaction, type LedgerDb } from "./db.ts";
 import { LedgerError } from "./errors.ts";
@@ -33,9 +34,110 @@ export type AddNoticeInput = {
   readonly kind: NoticeKind;
   /** 전할 내용. */
   readonly content: string;
+  /** 이 알릴 일을 남기게 한 원인. 비서만 적는다. */
+  readonly cause?: string | null;
 };
 
-export type AddNoticeResult = { readonly id: string };
+/**
+ * 알릴 일을 남기는 결과. 원인을 적었고 같은 원인의 묶음이 이미 있으면 새로 만들지 않고 그 묶음을 돌려준다.
+ */
+export type AddNoticeResult = CausedResult;
+
+/**
+ * 다른 쓰기와 함께 남기는 알릴 일. 종류와 전할 내용만 받고, 대상(요청, 작업, 확인할 사항)은 함께 남기는 쓰기의
+ * 대상으로 원장이 채운다. 함께 받은 알릴 일이 규칙에 어긋나면 그 쓰기 전체를 거부한다.
+ */
+export type AttachedNoticeInput = {
+  readonly kind: NoticeKind;
+  readonly content: string;
+};
+
+/**
+ * 완료나 보류 풀기와 함께 남기는 알릴 일. 같은 요청의 다른 작업을 대상으로 적을 수 있다. 선행 작업이 끝나 사용자의 작업을
+ * 진행할 수 있게 된 것을 그 작업에 달아 알리려는 것이다.
+ */
+export type TaskNoticeInput = AttachedNoticeInput & {
+  /** 알릴 일을 달 작업. 같은 요청의 작업이어야 한다. 적지 않으면 완료한 작업이나 보류의 대상에 단다. */
+  readonly taskId?: string | null;
+};
+
+/** 확인을 마친 알릴 일. 저장은 `insertNotice`가 한다. */
+export type NoticeDraft = {
+  readonly requestId: string;
+  readonly taskId: string | null;
+  readonly openItemId: string | null;
+  readonly kind: NoticeKind;
+  readonly content: string;
+};
+
+/** 함께 받은 알릴 일의 형태를 확인한다. 없으면 null. 대상은 부르는 쪽이 채운다. */
+export function checkedAttachedNotice(
+  value: unknown,
+): { readonly kind: NoticeKind; readonly content: string } | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const fields = checkedFields(value, "함께 남기는 알릴 일(notice)", ["kind", "content"]);
+  return {
+    kind: oneOf(fields.kind, "알릴 일의 종류(kind)", NOTICE_KINDS),
+    content: requiredText(fields.content, "전할 내용(content)"),
+  };
+}
+
+/**
+ * 완료나 보류 풀기와 함께 받은 알릴 일의 형태를 확인한다. 없으면 null. 대상 작업을 적었으면 그 요청의 작업인지 확인하고,
+ * 적지 않았으면 `fallbackTaskId`에 단다.
+ */
+export function checkedTaskNotice(
+  scope: WriteScope,
+  value: unknown,
+  requestId: string,
+  fallbackTaskId: string | null,
+): { readonly taskId: string | null; readonly kind: NoticeKind; readonly content: string } | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const fields = checkedFields(value, "함께 남기는 알릴 일(notice)", ["kind", "content", "taskId"]);
+  const kind = oneOf(fields.kind, "알릴 일의 종류(kind)", NOTICE_KINDS);
+  const content = requiredText(fields.content, "전할 내용(content)");
+  const taskId =
+    fields.taskId === undefined || fields.taskId === null
+      ? fallbackTaskId
+      : taskOfRequest(scope, requestId, fields.taskId);
+  return { taskId, kind, content };
+}
+
+/** 확인을 마친 알릴 일을 저장하고 변경 이력을 남긴다. 검사는 부르는 쪽이 마친 뒤에 부른다. */
+export function insertNotice(scope: WriteScope, draft: NoticeDraft, cause: string | null): string {
+  const { requestId, taskId, openItemId, kind, content } = draft;
+  const id = scope.newId();
+  scope.run(
+    `INSERT INTO notices (id, request_id, task_id, open_item_id, kind, content, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    requestId,
+    taskId,
+    openItemId,
+    kind,
+    content,
+    scope.at,
+  );
+  scope.record({
+    target: { kind: "notice", id },
+    requestId,
+    before: null,
+    after: {
+      requestId,
+      taskId,
+      openItemId,
+      kind,
+      // 내용은 "본문은 옮겨 적지 않는다"에 따라 적지 않는다. 버전 15까지 남긴 건에는 들어 있고 그대로 둔다.
+      createdAt: scope.at,
+      ...(cause === null ? {} : { cause }),
+    },
+  });
+  return id;
+}
 
 export type MarkNoticeInput = { readonly noticeId: string };
 
@@ -63,14 +165,22 @@ export type Notice = {
   readonly state: NoticeState;
 };
 
-/** 알릴 일을 남긴다. */
+/**
+ * 알릴 일을 남긴다. 비서는 원인을 적을 수 있고, 같은 원인으로 남긴 것이 이미 있으면 새로 만들지 않고
+ * 그 원인의 가장 나중 묶음을 돌려준다. 이때는 새로 쓸 때의 검사를 하지 않는다.
+ */
 export function addNotice(scope: WriteScope, input: AddNoticeInput): AddNoticeResult {
+  const { cause, existing } = recalled(scope, input, "addNotice의 인자");
+  if (existing !== undefined) {
+    return existingResult(existing);
+  }
   const fields = checkedFields(input, "addNotice의 인자", [
     "requestId",
     "taskId",
     "openItemId",
     "kind",
     "content",
+    "cause",
   ]);
   const requestId = String(existingRequest(scope, fields.requestId).id);
   const taskId = taskOfRequest(scope, requestId, fields.taskId);
@@ -94,25 +204,10 @@ export function addNotice(scope: WriteScope, input: AddNoticeInput): AddNoticeRe
   }
   const kind = oneOf(fields.kind, "알릴 일의 종류(kind)", NOTICE_KINDS);
   const content = requiredText(fields.content, "전할 내용(content)");
-  const id = scope.newId();
-  scope.run(
-    `INSERT INTO notices (id, request_id, task_id, open_item_id, kind, content, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    id,
-    requestId,
-    taskId,
-    openItemId,
-    kind,
-    content,
-    scope.at,
-  );
-  scope.record({
-    target: { kind: "notice", id },
-    requestId,
-    before: null,
-    after: { requestId, taskId, openItemId, kind, content, createdAt: scope.at },
-  });
-  return { id };
+  const id = insertNotice(scope, { requestId, taskId, openItemId, kind, content }, cause);
+  const bundle = bundleBuilder(scope, cause);
+  bundle.add("notice", id);
+  return bundle.result(id);
 }
 
 function existingNotice(scope: WriteScope, noticeId: unknown): Row {
@@ -191,6 +286,12 @@ export function listNotices(db: LedgerDb, filter: ListNoticesFilter = {}): Notic
     const params: string[] = [];
     if (state !== undefined) {
       conditions.push(STATE_CONDITIONS[state]);
+    }
+    // 거둔 확인할 사항을 가리키는 알릴 일은 전하지 않은 것과 보지 않은 것의 조회에 나오지 않는다.
+    if (state === "undelivered" || state === "unseen") {
+      conditions.push(
+        "(open_item_id IS NULL OR open_item_id NOT IN (SELECT id FROM open_items WHERE voided_at IS NOT NULL))",
+      );
     }
     if (requestId !== null) {
       conditions.push("request_id = ?");

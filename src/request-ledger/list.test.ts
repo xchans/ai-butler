@@ -9,11 +9,13 @@ import {
   at,
   csTeam,
   jiwon,
+  lastWriteSeq,
   makeTempDir,
   me,
   minsu,
   openFileLedger,
   openTestLedger,
+  plainOpenItem,
   rejectsWith,
   stored,
   triage,
@@ -63,6 +65,7 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
     content: "지난달 결제도 변경 대상인가요?",
     options: ["넣는다", "넣지 않는다"],
   });
+  const questionSeq = lastWriteSeq(ledger);
   const answered = ledger.raiseOpenItem(triage, {
     requestId: id,
     kind: "approval",
@@ -74,6 +77,7 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
     kind: "mismatch",
     content: "완료로 표시됐지만 티켓은 열려 있다",
   });
+  const mismatchSeq = lastWriteSeq(ledger);
   clock.set("09:30");
   ledger.setPriority(user, { requestId: id, importance: "high" });
   ledger.setProgress(triage, { requestId: id, progress: "원인 확인, 변경 대상 목록 대기 중" });
@@ -156,6 +160,7 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
           resolved: false,
           answer: null,
           resolvedAt: null,
+          ...plainOpenItem("intake-triage", questionSeq),
         },
         {
           id: mismatch.id,
@@ -167,6 +172,7 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
           resolved: false,
           answer: null,
           resolvedAt: null,
+          ...plainOpenItem("intake-triage", mismatchSeq),
         },
       ],
       hasDelegatedTasks: false,

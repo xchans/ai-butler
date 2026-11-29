@@ -176,11 +176,15 @@ export function mergeRequests(scope: WriteScope, input: MergeRequestsInput): voi
       scope.run("UPDATE links SET user_set = 1 WHERE id = ?", linkId);
     }
   }
-  // 요청만 가리키는 확인할 사항, 알릴 일, 준비 자료. 작업을 가리키는 것은 작업과 함께 이미 갔다.
+  // 요청만 가리키는 확인할 사항, 알릴 일, 준비 자료, 방향 변경과 다음 작업 판단의 기록. 작업을 가리키는 것은 작업과 함께
+  // 이미 갔다. B에 준 방향 변경의 대상 배정은 그대로여서 A에 원래 있던 배정에 전달할 것이 되지 않는다.
+  // B의 약속한 일에 대한 확인 내용과 맡긴 범위는 옮기지 않는다.
   const rest: [string, string[]][] = [
     ["open_items", moved.openItems],
     ["notices", moved.notices],
     ["materials", moved.materials],
+    ["directions", moved.directions],
+    ["plans", moved.plans],
   ];
   for (const [table, ids] of rest) {
     const rows = scope.all(`SELECT id FROM ${table} WHERE request_id = ? ORDER BY rowid`, fromId);

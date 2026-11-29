@@ -136,17 +136,20 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
        VALUES ('task-1', 'request-none', '2026-03-02T09:00:00.000000Z', 1, '작업', 1, 'todo')`,
     ),
   );
-  // 6단계까지의 테이블이다. 방향 변경, 원인, 다음 작업 판단의 기록은 7단계에서 만든다.
+  // 7단계까지의 테이블이다.
   assert.deepEqual(
     tableNames(path).filter((name) => name !== "sqlite_sequence"),
     [
       "artifacts",
       "assignments",
+      "causes",
       "changes",
       "check_evidence",
       "checks",
       "confirmations",
       "delegations",
+      "direction_targets",
+      "directions",
       "endings",
       "holds",
       "instruction_refs",
@@ -155,6 +158,7 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
       "materials",
       "notices",
       "open_items",
+      "plans",
       "records",
       "reports",
       "requests",
@@ -1229,6 +1233,12 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
       ],
       ["endAssignment", () => ledger.endAssignment(triage, { assignmentId: "assignment-none" })],
       ["stopAssignment", () => ledger.stopAssignment(triage, { assignmentId: "assignment-none" })],
+      [
+        "voidOpenItem",
+        () => ledger.voidOpenItem(triage, { openItemId: item.id, reason: "필요 없어짐" }),
+      ],
+      ["addDirection", () => ledger.addDirection(user, { requestId, content: "방향 변경" })],
+      ["recordPlan", () => ledger.recordPlan(triage, { requestId, basisSeq: 0, answers: [] })],
     ];
     // 이 표는 원장의 공개 쓰기를 빠짐없이 담는다. 쓰기가 늘면 여기서 드러난다.
     const reads = [
@@ -1237,6 +1247,7 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
       "changesSince",
       "listNotices",
       "listAssignments",
+      "listDeliverables",
       "close",
     ];
     assert.deepEqual(

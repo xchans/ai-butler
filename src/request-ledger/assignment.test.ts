@@ -75,10 +75,15 @@ test("S35: 배정을 만들면 팀원, 할 일, 기대한 결과, 허용 항목�
     closedSeq: null,
     lastInstruction: { kind: "first", at: stored("09:00") },
     lastReport: null,
+    // 7단계: 전달할 것. 답도 방향 변경도 없는 배정은 비어 있다.
+    deliverables: { answers: [], directions: [] },
   };
   // 배정 조회는 지시의 식별자와 종류, 남긴 순번만 돌려준다.
   assert.deepEqual(ledger.listAssignments(), [
-    { ...fields, instructions: [{ id: instructionId, kind: "first", createdSeq: seq }] },
+    {
+      ...fields,
+      instructions: [{ id: instructionId, kind: "first", cause: null, createdSeq: seq }],
+    },
   ]);
   // 요청 조회는 지시의 내용과 보고까지 돌려준다. 진행할 수 있음인 작업의 차례에 그 팀원이 나온다. 상태는 바뀌지 않는다.
   const view = ledger.getRequest(requestId);
@@ -92,6 +97,8 @@ test("S35: 배정을 만들면 팀원, 할 일, 기대한 결과, 허용 항목�
           content: "3월 결제 내역에서 중복 청구를 찾아 바로잡아 주세요",
           reportId: null,
           cited: [],
+          refs: [],
+          cause: null,
           createdAt: stored("09:00"),
           createdSeq: seq,
           undelivered: false,
@@ -381,12 +388,16 @@ test("assignTask의 인자 규칙: 사용자는 배정을 만들 수 없고, 팀
     kind: "question",
     content: "어디까지?",
   });
-  const approval = ledger.raiseOpenItem(triage, {
+  // 근거로 적는 승인은 그 작업과 그 팀원을 대상으로 한 승인에 대한 승인이라는 답이다. 7단계 리뷰 1차에서 정했다.
+  const approval = ledger.raiseOpenItem(coordination, {
     requestId,
     taskId,
     kind: "approval",
     content: "DB 쓰기를 허용할까요?",
+    teammate: builder,
+    permits: [{ permitId: "permit-db-write", version: 3 }],
   });
+  ledger.resolveOpenItem(user, { openItemId: approval.id, answerKind: "approve" });
   const permit = (kind: "grant" | "approval", id: string) => [
     { permitId: "permit-db-write", version: 3, basis: { kind, id } },
   ];
@@ -425,8 +436,10 @@ test("assignTask의 인자 규칙: 사용자는 배정을 만들 수 없고, 팀
   for (const [label, attempt, code] of cases) {
     assert.throws(attempt, rejectsWith(code), label);
   }
-  // 승인의 답이 있는지는 원장이 따지지 않는다. 승인인 확인할 사항을 가리키면 받는다.
-  const { id } = assign({ permits: permit("approval", approval.id) });
+  const { id } = assign({
+    permits: permit("approval", approval.id),
+    instruction: { content: "DB 쓰기까지 해 주세요", approvals: [approval.id] },
+  });
   assert.deepEqual(
     ledger.listAssignments({ assignmentId: id })[0]?.permits,
     permit("approval", approval.id),

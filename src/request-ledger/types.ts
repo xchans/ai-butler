@@ -77,6 +77,7 @@ export type WriteAction =
   | "reopenRequest"
   | "raiseOpenItem"
   | "resolveOpenItem"
+  | "voidOpenItem"
   | "addNotice"
   | "markNoticeDelivered"
   | "markNoticeSeen"
@@ -90,6 +91,7 @@ export type WriteAction =
   | "requestStop"
   | "endAssignment"
   | "stopAssignment"
+  | "recordPlan"
   | "setProgress"
   | "attachMaterial"
   | "replaceMaterial";
@@ -108,7 +110,9 @@ export type ChangeTargetKind =
   | "assignment"
   | "instruction"
   | "report"
-  | "check";
+  | "check"
+  | "direction"
+  | "plan";
 
 /** 변경 이력이 가리키는 대상. */
 export type ChangeTarget = { readonly kind: ChangeTargetKind; readonly id: string };

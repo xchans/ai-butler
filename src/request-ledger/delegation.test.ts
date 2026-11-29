@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { type Ledger, type LedgerErrorCode, openLedger, type Party } from "./index.ts";
 import {
+  assignmentFor,
   coordination,
   copyToOldSchema,
   csTeam,
@@ -1076,4 +1077,133 @@ test("S47: 합치면 합쳐 들어간 요청과 합친 요청 모두 작업이 �
   const tasksSeqOf = (id: string) =>
     row("SELECT tasks_seq FROM requests WHERE id = ?", id).tasks_seq;
   assert.deepEqual([tasksSeqOf(from.id), tasksSeqOf(into.id)], [mergedSeq, mergedSeq]);
+});
+
+// 작업 30(묶음을 바꿀 때의 맡긴 범위). S43.
+
+/** 서로 다른 내용으로 요청 전체를 맡긴 A와 B. A의 작업 하나에는 진행 중인 배정이 있다. */
+function delegatedPair(t: TestContext) {
+  const { ledger, clock } = openTestLedger(t);
+  const { id: a } = ledger.createRequest(triage, { decided: { title: "A" } });
+  const { id: b } = ledger.createRequest(triage, { decided: { title: "B" } });
+  const { id: taskA } = ledger.addTask(triage, { requestId: a, work: "A의 작업" });
+  const { id: stayA } = ledger.addTask(triage, { requestId: a, work: "A에 남는 작업" });
+  const { id: taskB } = ledger.addTask(triage, { requestId: b, work: "B의 작업" });
+  const { id: delegationA } = ledger.setDelegation(user, {
+    requestId: a,
+    content: "A의 범위",
+    whole: true,
+  });
+  const { id: delegationB } = ledger.setDelegation(user, {
+    requestId: b,
+    content: "B의 범위",
+    whole: true,
+  });
+  const { id: assignmentId } = ledger.assignTask(coordination, assignmentFor(ledger, a, taskA));
+  return { ledger, clock, a, b, taskA, stayA, taskB, delegationA, delegationB, assignmentId };
+}
+
+test("S43: 맡긴 작업을 다른 요청으로 옮기거나 나누면 맡긴 작업 표시와 진행 중인 배정이 따라가고, 작업이 따르는 맡긴 범위는 원래 것 그대로다. 그 범위를 거두면 어디에 있든 맡긴 작업에서 빠진다", (t) => {
+  for (const how of ["moveTask", "splitRequest"] as const) {
+    const { ledger, a, b, taskA, delegationA, delegationB, assignmentId } = delegatedPair(t);
+    const ownB = ledger.getRequest(b).delegation;
+    let target = b;
+    if (how === "moveTask") {
+      ledger.moveTask(user, { taskId: taskA, toRequestId: b });
+    } else {
+      target = ledger.splitRequest(user, {
+        requestId: a,
+        taskIds: [taskA],
+        decided: { title: "나눈 요청" },
+      }).id;
+    }
+    const view = ledger.getRequest(target);
+    const moved = view.tasks.find((task) => task.id === taskA);
+    assert.equal(moved?.delegationId, delegationA, how);
+    assert.ok(
+      view.delegations.some((delegation) => delegation.id === delegationA),
+      how,
+    );
+    // 받는 요청의 맡긴 범위는 바뀌지 않는다.
+    assert.deepEqual(ledger.getRequest(b).delegation, ownB, how);
+    const assignment = view.assignments.find((one) => one.id === assignmentId);
+    assert.deepEqual(
+      [assignment?.status, assignment?.requestId, assignment?.unresumable],
+      ["active", target, []],
+      how,
+    );
+    // A의 범위를 거두면 옮겨 간 작업도 맡긴 작업에서 빠지고, 그 배정은 이어 갈 수 없다.
+    ledger.clearDelegation(user, { delegationId: delegationA });
+    const after = ledger.getRequest(target);
+    assert.equal(after.tasks.find((task) => task.id === taskA)?.delegationId, null, how);
+    assert.deepEqual(
+      after.assignments.find((one) => one.id === assignmentId)?.unresumable,
+      ["out_of_scope"],
+      how,
+    );
+    // B에 원래 있던 작업은 B의 범위를 그대로 따른다.
+    assert.ok(
+      ledger
+        .getRequest(b)
+        .tasks.every((task) => task.id === taskA || task.delegationId === delegationB),
+      how,
+    );
+  }
+});
+
+test("S43: 둘 다 맡기지 않은 요청 사이에서 작업을 옮기면 맡긴 범위가 생기지 않는다", (t) => {
+  const { ledger } = openTestLedger(t);
+  const { id: a } = ledger.createRequest(triage, { decided: { title: "A" } });
+  const { id: b } = ledger.createRequest(triage, { decided: { title: "B" } });
+  const { id: taskId } = ledger.addTask(triage, { requestId: a, work: "작업" });
+  ledger.moveTask(user, { taskId, toRequestId: b });
+  const view = ledger.getRequest(b);
+  assert.deepEqual(
+    [view.delegation, view.delegations, view.tasks[0]?.delegationId],
+    [null, [], null],
+  );
+  assert.deepEqual(ledger.getRequest(a).delegations, []);
+});
+
+test("S43: 요청 전체를 맡긴 A에 맡기지 않은 B를 합치면 B에서 온 작업은 맡긴 작업이 아니어서 배정을 만들 수 없다", (t) => {
+  const { ledger } = openTestLedger(t);
+  const { id: a } = ledger.createRequest(triage, { decided: { title: "A" } });
+  const { id: b } = ledger.createRequest(triage, { decided: { title: "B" } });
+  ledger.addTask(triage, { requestId: a, work: "A의 작업" });
+  const { id: fromB } = ledger.addTask(triage, { requestId: b, work: "B의 작업" });
+  ledger.setDelegation(user, { requestId: a, content: "A 전체", whole: true });
+  ledger.mergeRequests(user, { fromRequestId: b, intoRequestId: a });
+  const view = ledger.getRequest(a);
+  assert.equal(view.tasks.find((task) => task.id === fromB)?.delegationId, null);
+  const before = ledger.changesSince(0).length;
+  assert.throws(
+    () => ledger.assignTask(coordination, assignmentFor(ledger, a, fromB)),
+    rejectsWith("assignment_blocked", ["out_of_scope"]),
+  );
+  assert.equal(ledger.changesSince(0).length, before);
+});
+
+test("S43: 맡긴 B를 A에 합친 뒤 A를 조회하면 B의 맡긴 범위가 식별자와 함께 나오고, 그 식별자로 거두면 B에서 온 맡긴 작업만 빠진다", (t) => {
+  const { ledger, a, b, taskA, taskB, delegationA, delegationB } = delegatedPair(t);
+  ledger.mergeRequests(user, { fromRequestId: b, intoRequestId: a });
+  const view = ledger.getRequest(a);
+  assert.deepEqual(
+    view.delegations.map((delegation) => [delegation.id, delegation.content, delegation.cleared]),
+    [
+      [delegationA, "A의 범위", false],
+      [delegationB, "B의 범위", false],
+    ],
+  );
+  assert.equal(view.tasks.find((task) => task.id === taskB)?.delegationId, delegationB);
+  // 합쳐진 B의 맡긴 범위의 식별자로 거둔다.
+  ledger.clearDelegation(user, { delegationId: delegationB });
+  const after = ledger.getRequest(a);
+  assert.deepEqual(
+    [
+      after.tasks.find((task) => task.id === taskB)?.delegationId,
+      after.tasks.find((task) => task.id === taskA)?.delegationId,
+    ],
+    [null, delegationA],
+  );
+  assert.equal(ledger.getRequest(b).id, a);
 });

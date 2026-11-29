@@ -6,10 +6,13 @@ import type { TestContext } from "node:test";
 import { test } from "node:test";
 import { type Ledger, LedgerError, openLedger, type PriorityLevel } from "./index.ts";
 import {
+  assignmentFor,
   at,
   connector,
+  coordination,
   csTeam,
   jiwon,
+  lastWriteSeq,
   me,
   minsu,
   openFileLedger,
@@ -1414,5 +1417,129 @@ test("조회하는 사이에 다른 연결이 요청을 합쳐도, 합쳐진 요
   assert.deepEqual(
     after.tasks.map((one) => one.id),
     [task],
+  );
+});
+
+// 작업 30(묶음을 바꿀 때의 맡긴 범위). 합치기에서 확인 내용, 방향 변경, 다음 작업 판단의 기록. S38, S40, S47.
+
+/** 요청 전체를 맡긴 A와 B. 둘 다 작업과 진행 중인 배정이 하나씩 있다. */
+function mergeKit(t: TestContext) {
+  const { ledger, row } = openFileLedger(t);
+  const promise = { work: "중복 청구를 바로잡는다" };
+  const { id: a } = ledger.createRequest(triage, { decided: { title: "A", promise } });
+  const { id: b } = ledger.createRequest(triage, { decided: { title: "B", promise } });
+  const { id: taskA } = ledger.addTask(triage, { requestId: a, work: "A의 작업" });
+  const { id: taskB } = ledger.addTask(triage, { requestId: b, work: "B의 작업" });
+  ledger.setDelegation(user, { requestId: a, content: "A 전체", whole: true });
+  ledger.setDelegation(user, { requestId: b, content: "B 전체", whole: true });
+  const { id: assignmentA } = ledger.assignTask(coordination, assignmentFor(ledger, a, taskA));
+  const { id: assignmentB } = ledger.assignTask(coordination, assignmentFor(ledger, b, taskB));
+  return { ledger, row, a, b, taskA, taskB, assignmentA, assignmentB };
+}
+
+test("S38: B의 약속한 일을 확인됨으로 판정한 뒤 B를 A에 합치면 그 확인 내용은 이력으로만 남고, 그 근거로 A를 닫을 수 없다", (t) => {
+  const { ledger, row, a, b, assignmentB } = mergeKit(t);
+  const { artifactIds } = ledger.addReport(coordination, {
+    id: "report-b",
+    assignmentId: assignmentB,
+    kind: "result",
+    content: "B를 끝냈다",
+    artifacts: [{ title: "수정 내역", content: "B의 수정 내역" }],
+  });
+  const artifact = { kind: "artifact", artifactId: artifactIds[0] ?? "" } as const;
+  const { id: checkId } = ledger.recordCheck(verifier, {
+    requestId: b,
+    verdict: "met",
+    evidence: [artifact],
+  });
+  const basisBefore = ledger.getRequest(a).planBasisSeq;
+  ledger.mergeRequests(user, { fromRequestId: b, intoRequestId: a });
+  // 확인 내용의 줄은 B의 것으로 남는다.
+  assert.equal(row("SELECT request_id FROM checks WHERE id = ?", checkId).request_id, b);
+  const view = ledger.getRequest(a);
+  assert.ok(view.checks.some((check) => check.id === checkId));
+  // 합쳐 온 요청의 판정은 기준 순번에 세지 않는다. 기준 순번은 합치면서 작업이 바뀐 순번이다.
+  assert.equal(view.planBasisSeq, lastWriteSeq(ledger));
+  assert.ok(view.planBasisSeq > basisBefore);
+  assert.throws(
+    () =>
+      ledger.closeRequest(verifier, {
+        requestId: a,
+        closedReason: "completed",
+        confirmations: [{ confirmation: "outcome_achieved", evidence: [artifact] }],
+      }),
+    rejectsWith("artifact_unchecked"),
+  );
+  assert.equal(ledger.getRequest(a).closure, null);
+});
+
+test("S40, S47: B를 A에 합치면 B에 준 방향 변경과 다음 작업 판단의 기록은 A에서 조회되지만, B에 준 방향 변경은 A에 원래 있던 배정에 전달할 것이 되지 않는다", (t) => {
+  const { ledger, row, a, b, taskB, assignmentA, assignmentB } = mergeKit(t);
+  const { id: toB } = ledger.addDirection(user, { requestId: b, content: "B에 준 것" });
+  const { id: toTaskB } = ledger.addDirection(user, {
+    requestId: b,
+    taskId: taskB,
+    content: "B의 작업에 준 것",
+  });
+  const { id: toA } = ledger.addDirection(user, { requestId: a, content: "A에 준 것" });
+  const { id: planB } = ledger.recordPlan(coordination, {
+    requestId: b,
+    basisSeq: ledger.getRequest(b).planBasisSeq,
+    answers: [],
+  });
+  ledger.mergeRequests(user, { fromRequestId: b, intoRequestId: a });
+  const mergeSeq = lastWriteSeq(ledger);
+  // 원래 식별자의 줄을 보면 요청만 가리키는 방향 변경과 기록이 A로 옮겨졌다.
+  for (const id of [toB, toTaskB]) {
+    assert.equal(row("SELECT request_id FROM directions WHERE id = ?", id).request_id, a, id);
+  }
+  assert.equal(row("SELECT request_id FROM plans WHERE id = ?", planB).request_id, a);
+  const view = ledger.getRequest(a);
+  assert.deepEqual(
+    view.directions.map((direction) => direction.id),
+    [toB, toTaskB, toA],
+  );
+  assert.deepEqual(
+    view.plans.map((plan) => plan.id),
+    [planB],
+  );
+  const deliverable = (assignmentId: string) =>
+    view.assignments
+      .find((one) => one.id === assignmentId)
+      ?.deliverables.directions.map((one) => one.directionId);
+  assert.deepEqual(deliverable(assignmentA), [toA]);
+  assert.deepEqual(deliverable(assignmentB), [toB, toTaskB]);
+  // A에 원래 있던 배정에 B의 방향 변경을 전달하면 거부된다.
+  assert.throws(
+    () =>
+      ledger.addInstruction(coordination, {
+        assignmentId: assignmentA,
+        kind: "relay",
+        content: "전합니다",
+        delivers: { kind: "direction", directionId: toB },
+      }),
+    rejectsWith("relay_not_deliverable"),
+  );
+  // 두 요청의 건에 옮긴 방향 변경과 기록이 적힌다. 내용은 적지 않는다.
+  const sides = ledger
+    .changesSince(0)
+    .filter((change) => change.writeSeq === mergeSeq && change.target.kind === "request");
+  assert.deepEqual(
+    sides.map((change) => {
+      const moved = (change.after as { moved: Record<string, unknown> }).moved;
+      return [change.target.id, moved.directions, moved.plans];
+    }),
+    [
+      [b, [toTaskB, toB], [planB]],
+      [a, [toTaskB, toB], [planB]],
+    ],
+  );
+  assert.equal(JSON.stringify(sides).includes("B에 준 것"), false);
+  // B에 준 방향 변경의 변경 이력도 A의 조회에 나온다.
+  assert.deepEqual(
+    view.changes
+      .filter((change) => change.action === "addDirection")
+      .map((change) => change.target.id),
+    [toB, toTaskB, toA],
   );
 });

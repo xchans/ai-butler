@@ -120,6 +120,7 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
 
   // 스펙의 공개 계약 표에 있는 이름만 둔다. 작업이 함수를 더하면 이 목록에도 더한다.
   assert.deepEqual(Object.keys(ledger).sort(), [
+    "addDirection",
     "addInstruction",
     "addNotice",
     "addReport",
@@ -141,6 +142,7 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
     "getRequest",
     "linkRecord",
     "listAssignments",
+    "listDeliverables",
     "listNotices",
     "listRequests",
     "markNoticeDelivered",
@@ -151,6 +153,7 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
     "placeHold",
     "raiseOpenItem",
     "recordCheck",
+    "recordPlan",
     "releaseHold",
     "reopenRequest",
     "replaceMaterial",
@@ -168,6 +171,7 @@ test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체�
     "unlinkRecord",
     "updateRequest",
     "updateTask",
+    "voidOpenItem",
   ]);
   for (const method of Object.values(ledger)) {
     assert.equal(typeof method, "function");

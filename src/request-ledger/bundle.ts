@@ -184,6 +184,10 @@ export type Moved = {
   readonly materials: string[];
   /** 작업과 함께 옮긴 그 작업에 대한 확인 내용. */
   readonly checks: string[];
+  /** 작업과 함께 옮긴 그 작업에 준 방향 변경, 합치면서 옮긴 요청에 준 방향 변경. */
+  readonly directions: string[];
+  /** 합치면서 옮긴 다음 작업 판단의 기록. */
+  readonly plans: string[];
 };
 
 export function nothingMoved(): Moved {
@@ -195,6 +199,8 @@ export function nothingMoved(): Moved {
     notices: [],
     materials: [],
     checks: [],
+    directions: [],
+    plans: [],
   };
 }
 
@@ -207,7 +213,7 @@ function movedSnapshot(moved: Moved): JsonValue {
  * 작업 하나를 다른 요청으로 옮긴다. 합치기, 나누기, `moveTask`가 함께 쓴다.
  * 검사는 부르는 쪽이 모두 마친 뒤에 부른다. 여기서는 거부하지 않는다.
  * - 작업의 속한 요청을 바꾼다. 더한 쓰기 순번은 그대로 둔다. 사용자가 옮겼으면 사용자가 옮긴 작업으로 표시한다.
- * - 그 작업을 가리키는 연결, 확인할 사항, 준비 자료, 보류, 알릴 일, 확인 내용이 함께 간다. 알릴 일은 그 작업에 대한
+ * - 그 작업을 가리키는 연결, 확인할 사항, 준비 자료, 보류, 알릴 일, 확인 내용, 방향 변경이 함께 간다. 알릴 일은 그 작업에 대한
  *   것과 그 작업에 달린 확인할 사항에 대한 것이 모두 간다.
  * - 떠나는 요청에 건 보류(`inherited`)가 있으면 작업이 물려받는다. 보류마다 그 작업의 보류로 새 줄을 만든다.
  * - 받는 요청에 작업이 더해진 쓰기 순번을 이 쓰기로 바꾼다. 제목을 쓴 뒤에 더해진 것으로 센다.
@@ -247,6 +253,8 @@ export function relocateTask(
   // 그 작업에 대한 확인 내용도 작업을 따라가고, 연결이나 확인할 사항처럼 옮긴 것으로 두 요청의 건에 적는다.
   // 배정과 그 아래의 줄은 작업을 따라가므로 바꿀 것이 없다.
   follow("checks", moved.checks);
+  // 그 작업에 준 방향 변경도 작업을 따라간다. 대상 배정은 그대로여서 받는 요청에 있던 배정에 전달할 것이 되지 않는다.
+  follow("directions", moved.directions);
   for (const hold of inherited) {
     inheritHold(scope, hold, taskId, toRequestId);
   }

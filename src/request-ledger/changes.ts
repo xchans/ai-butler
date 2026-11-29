@@ -77,6 +77,8 @@ export type WriteScope = {
    * 이 답으로 채운다.
    */
   readonly answer: EvidenceRef | null;
+  /** 사용자가 밝힌 정정의 적용 범위. 밝히지 않았거나 비서의 쓰기면 null. 방향 변경처럼 줄에도 적는 쓰기가 읽는다. */
+  readonly appliesTo: AppliesTo | null;
   /** 새 식별자를 만든다. */
   newId(): string;
   /** 값을 쓴다. */
@@ -191,6 +193,7 @@ export function write<T>(
         at,
         seq,
         answer: null,
+        appliesTo,
         newId() {
           assertOpen();
           return env.newId();
@@ -247,6 +250,7 @@ const THIS_REQUEST_BY_DEFAULT: ReadonlySet<WriteAction> = new Set<WriteAction>([
   "setContinue",
   "setDelegation",
   "clearDelegation",
+  "addDirection",
   // 일어난 일을 사용자가 알린 것
   "completeTask",
   "cancelTask",
@@ -315,7 +319,33 @@ export function readChanges(db: LedgerDb, where: string, ...params: SQLInputValu
         ORDER BY seq`,
     )
     .all(...params) as ChangeRow[];
-  return rows.map(toChange);
+  const answerKind = db.prepare("SELECT answer_kind FROM open_items WHERE id = ?");
+  return rows.map(toChange).map((change) => {
+    if (!change.evidence.some(isAnswerRef)) {
+      return change;
+    }
+    // 대상을 적은 승인의 답이면 승인인지 거절인지를 근거와 함께 돌려준다. 저장한 근거 참조는 식별자만 담는다.
+    return {
+      ...change,
+      evidence: change.evidence.map((ref) => {
+        if (!isAnswerRef(ref)) {
+          return ref;
+        }
+        const kind = answerKind.get(ref.openItemId)?.answer_kind;
+        return typeof kind === "string" ? { ...ref, answerKind: kind } : ref;
+      }),
+    };
+  });
+}
+
+function isAnswerRef(ref: JsonValue): ref is { kind: "answer"; openItemId: string } {
+  return (
+    typeof ref === "object" &&
+    ref !== null &&
+    !Array.isArray(ref) &&
+    (ref as { kind?: unknown }).kind === "answer" &&
+    typeof (ref as { openItemId?: unknown }).openItemId === "string"
+  );
 }
 
 /** 주어진 순번 뒤의 변경 이력을 순번 순서로 돌려준다. 처음부터 읽으려면 0을 준다. */

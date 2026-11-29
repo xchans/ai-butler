@@ -7,6 +7,7 @@ import {
   assignmentFor,
   conversationRevision,
   coordination,
+  givenDirection,
   lastWriteSeq,
   openTestLedger,
   rejectsWith,
@@ -295,7 +296,7 @@ test("S36: 사용자는 지시도 보고도 남길 수 없고, 배정을 다루�
 });
 
 test("S36: 지시의 종류에 중단 요청은 없고, 처음 지시는 배정과 함께만 만들며, 정해진 종류는 그대로 조회된다", (t) => {
-  const { ledger, assignmentId } = setup(t);
+  const { ledger, requestId, taskId, assignmentId } = setup(t);
   for (const kind of ["stop", "first", "cancel"]) {
     assert.throws(
       () =>
@@ -309,10 +310,14 @@ test("S36: 지시의 종류에 중단 요청은 없고, 처음 지시는 배정�
     );
   }
   for (const kind of ["relay", "supplement", "status_check"] as const) {
+    // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+    const delivers =
+      kind === "relay" ? { delivers: givenDirection(ledger, requestId, taskId) } : {};
     const { id } = ledger.addInstruction(coordination, {
       assignmentId,
       kind,
       content: `${kind} 지시`,
+      ...delivers,
     });
     assert.equal(assignmentOf(ledger, assignmentId).instructions.at(-1)?.id, id, kind);
     assert.equal(assignmentOf(ledger, assignmentId).instructions.at(-1)?.kind, kind, kind);
@@ -407,11 +412,19 @@ test("S36: 지시에 인용한 판본과 보고 근거가 조회되고, 없는 �
 
 test("S36, S42: 이어 갈 수 없는 사유가 있는 배정에는 지시를 더할 수 없고 사유가 함께 밝혀지며, 사유가 없어지면 다시 더할 수 있다", (t) => {
   const { ledger, requestId, taskId, assignmentId } = setup(t);
+  // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+  const delivers = givenDirection(ledger, requestId, taskId);
   const { id: holdId } = ledger.placeHold(user, { requestId, taskId });
   const count = ledger.changesSince(0).length;
   for (const kind of ["relay", "supplement", "status_check"] as const) {
     assert.throws(
-      () => ledger.addInstruction(coordination, { assignmentId, kind, content: "계속해 주세요" }),
+      () =>
+        ledger.addInstruction(coordination, {
+          assignmentId,
+          kind,
+          content: "계속해 주세요",
+          ...(kind === "relay" ? { delivers } : {}),
+        }),
       rejectsWith("assignment_unresumable", ["on_hold"]),
       kind,
     );
@@ -421,12 +434,19 @@ test("S36, S42: 이어 갈 수 없는 사유가 있는 배정에는 지시를 �
   assert.equal(ledger.addReport(coordination, question(assignmentId)).created, true);
   ledger.releaseHold(user, { holdId });
   assert.doesNotThrow(() =>
-    ledger.addInstruction(coordination, { assignmentId, kind: "relay", content: "계속해 주세요" }),
+    ledger.addInstruction(coordination, {
+      assignmentId,
+      kind: "relay",
+      content: "계속해 주세요",
+      delivers,
+    }),
   );
 });
 
 test("S36: 지시와 보고는 시각이 아니라 쓴 순서대로 조회되고, 마지막 지시와 보고도 쓴 순서로 가린다", (t) => {
-  const { ledger, clock, assignmentId, instructionId } = setup(t);
+  const { ledger, clock, requestId, taskId, assignmentId, instructionId } = setup(t);
+  // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+  const delivers = givenDirection(ledger, requestId, taskId);
   clock.set("10:00");
   ledger.addReport(coordination, question(assignmentId, "report-late-clock"));
   // 시계가 뒤로 간 뒤에 쓴 지시와 보고다.
@@ -435,6 +455,7 @@ test("S36: 지시와 보고는 시각이 아니라 쓴 순서대로 조회되고
     assignmentId,
     kind: "relay",
     content: "환불은 하지 않기로 했어요",
+    delivers,
   });
   ledger.addReport(coordination, {
     id: "report-early-clock",
@@ -499,10 +520,18 @@ test("S36, S42: 범위에서 빠졌거나 멈추는 사유를 적은 진행 중�
   for (const [label, act, code, fields] of cases) {
     const kit = setup(t);
     const { ledger, assignmentId } = kit;
+    // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
+    const delivers = givenDirection(ledger, kit.requestId, kit.taskId);
     act(kit);
     assert.equal(assignmentOf(ledger, assignmentId).status, "active", label);
     assert.throws(
-      () => ledger.addInstruction(coordination, { assignmentId, kind: "relay", content: "계속" }),
+      () =>
+        ledger.addInstruction(coordination, {
+          assignmentId,
+          kind: "relay",
+          content: "계속",
+          delivers,
+        }),
       rejectsWith(code, fields),
       label,
     );

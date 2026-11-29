@@ -128,9 +128,15 @@ export function checkedEvidence(
           "확인할 사항의 답은 사용자의 쓰기에만 붙는다",
         );
       }
-      const openItem = scope.get("SELECT resolved_at FROM open_items WHERE id = ?", id);
+      const openItem = scope.get("SELECT resolved_at, voided_at FROM open_items WHERE id = ?", id);
       if (openItem === undefined) {
         throw new LedgerError("evidence_not_found", `근거로 단 확인할 사항이 없다 (${id})`);
+      }
+      if (openItem.voided_at !== null) {
+        throw new LedgerError(
+          "evidence_not_allowed",
+          "비서가 거둔 확인할 사항에는 답이 없어 근거가 아니다",
+        );
       }
       if (openItem.resolved_at === null) {
         throw new LedgerError(

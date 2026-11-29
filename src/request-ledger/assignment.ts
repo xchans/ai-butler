@@ -7,6 +7,7 @@ import {
   type UnresumableReason,
   unresumableReasons,
 } from "./assignment-status.ts";
+import { causeOf } from "./cause.ts";
 import type { Row, WriteScope } from "./changes.ts";
 import { inReadTransaction, type LedgerDb } from "./db.ts";
 import { LedgerError } from "./errors.ts";
@@ -16,10 +17,13 @@ import {
   checkedCited,
   type FirstInstructionInput,
   type InstructionKind,
+  type InstructionRef,
   insertInstruction,
+  instructionRefs,
 } from "./instruction.ts";
 import { existingTask } from "./lookup.ts";
 import { checkedParty, partyKey, storedParty } from "./party.ts";
+import { type Deliverables, deliverablesOf } from "./relay.ts";
 import { assignTeammate } from "./task.ts";
 import type { JsonValue, Party } from "./types.ts";
 
@@ -91,6 +95,10 @@ export type InstructionView = {
   readonly reportId: string | null;
   /** 인용한 근거. */
   readonly cited: readonly CitedRef[];
+  /** 가리키는 답과 방향 변경. 전달 지시는 전달한 것, 처음 지시는 담은 방향 변경과 범위에 쓴 승인의 답이다. */
+  readonly refs: readonly InstructionRef[];
+  /** 원인. 적지 않았으면 null. */
+  readonly cause: string | null;
   readonly createdAt: string;
   readonly createdSeq: number;
   /** 세션에 전하지 못했다고 표시한 지시인지. */
@@ -159,12 +167,16 @@ export type AssignmentFields = {
   readonly lastInstruction: { readonly kind: InstructionKind; readonly at: string } | null;
   /** 마지막 보고의 종류와 시각. */
   readonly lastReport: { readonly kind: ReportKind; readonly at: string } | null;
+  /** 그 배정에 아직 전달하지 않은 사용자의 답과 방향 변경. 진행 중인 배정에만 있다. */
+  readonly deliverables: Deliverables;
 };
 
 /** 배정 조회(`listAssignments`)가 돌려주는 지시 하나. 식별자, 종류, 남긴 순번이다. 내용은 요청 조회에서 본다. */
 export type InstructionSummary = {
   readonly id: string;
   readonly kind: InstructionKind;
+  /** 원인. 적지 않았으면 null. */
+  readonly cause: string | null;
   readonly createdSeq: number;
 };
 
@@ -217,7 +229,7 @@ export function canonicalJson(value: JsonValue): string {
  * JSON으로 저장할 수 있는 값인지 확인한다. 자기를 품는(순환하는) 배열이나 객체는 JSON으로 적을 수 없어 거부한다.
  * 같은 하위 객체를 여러 곳에서 가리키는 것은 순환이 아니어서 받는다. 지금 내려온 길에 있는 것만 조상으로 본다.
  */
-function checkedJson(value: unknown, what: string): JsonValue {
+export function checkedJson(value: unknown, what: string): JsonValue {
   const ancestors = new Set<object>();
   const valid = (item: unknown): boolean => {
     if (item === null || typeof item === "string" || typeof item === "boolean") {
@@ -255,7 +267,7 @@ function checkedJson(value: unknown, what: string): JsonValue {
 }
 
 /** 팀원의 주체를 확인한다. 종류는 에이전트, 출처는 `teammates`이고 명부의 식별자가 있어야 한다. */
-function checkedTeammate(value: unknown): Party {
+export function checkedTeammate(value: unknown): Party {
   const party = checkedParty(value, "팀원(teammate)");
   if (
     party.kind !== "agent" ||
@@ -383,9 +395,19 @@ export function assignTask(scope: WriteScope, input: AssignTaskInput): AssignTas
   const instruction = checkedFields(fields.instruction, "처음 지시(instruction)", [
     "content",
     "cited",
+    "directions",
+    "approvals",
   ]);
   const content = requiredText(instruction.content, "처음 지시의 내용(content)");
   const cited = checkedCited(scope, instruction.cited);
+  const directionIds = distinctIds(
+    instruction.directions,
+    "처음 지시에 담은 방향 변경(directions)",
+  );
+  const approvalIds = distinctIds(
+    instruction.approvals,
+    "처음 지시가 가리키는 승인의 답(approvals)",
+  );
   const teammate = checkedTeammate(fields.teammate);
   const work = requiredText(fields.work, "할 일(work)");
   const expected = requiredText(fields.expected, "기대한 결과(expected)");
@@ -447,6 +469,9 @@ export function assignTask(scope: WriteScope, input: AssignTaskInput): AssignTas
       `그 작업에는 진행 중인 배정이 이미 있다 (${String(active.id)})`,
     );
   }
+  assertApprovalBases(scope, task, teammate, permits);
+  const refs = firstInstructionRefs(scope, task, teammate, directionIds, approvalIds);
+  assertApprovalsMatchBases(permits, approvalIds);
 
   const id =
     fields.assignmentId === undefined
@@ -495,10 +520,140 @@ export function assignTask(scope: WriteScope, input: AssignTaskInput): AssignTas
   const instructionId = insertInstruction(
     scope,
     { id, requestId },
-    { kind: "first", content, reportId: null, cited },
+    { kind: "first", content, reportId: null, cited, refs },
   );
   assignTeammate(scope, task, teammate);
   return { id, created: true, instructionId };
+}
+
+/** 식별자들의 배열. 없으면 빈 배열이고, 같은 식별자를 두 번 적으면 거부한다. */
+function distinctIds(value: unknown, what: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  const ids = everyItem(value, what).map((item) => requiredText(item, what));
+  if (new Set(ids).size !== ids.length) {
+    throw new LedgerError("invalid_argument", `${what}에 같은 식별자를 두 번 적었다`);
+  }
+  return ids;
+}
+
+/**
+ * 처음 지시가 가리키는 방향 변경과 승인의 답을 확인한다. 방향 변경은 그 작업이 지금 속한 요청에 준 것이거나 그 작업에 준 것이다.
+ * 작업이 옮겨 오기 전의 요청에 준 것은 새 요청의 것으로 섞지 않는다. 승인의 답은 그 작업과 그 팀원을 대상으로 한 승인에 대한
+ * 승인이라는 답이다.
+ */
+function firstInstructionRefs(
+  scope: WriteScope,
+  task: Row,
+  teammate: Party,
+  directionIds: readonly string[],
+  approvalIds: readonly string[],
+): InstructionRef[] {
+  const refs: InstructionRef[] = [];
+  for (const directionId of directionIds) {
+    const direction = scope.get("SELECT * FROM directions WHERE id = ?", directionId);
+    if (direction === undefined) {
+      throw new LedgerError("direction_not_found", `방향 변경이 없다 (${directionId})`);
+    }
+    const ofTask = direction.task_id === task.id;
+    const ofRequest = direction.task_id === null && direction.request_id === task.request_id;
+    if (!ofTask && !ofRequest) {
+      throw new LedgerError(
+        "first_instruction_ref_invalid",
+        `처음 지시가 담을 수 있는 방향 변경은 그 작업이 지금 속한 요청이나 그 작업에 준 것이다 (${directionId})`,
+      );
+    }
+    refs.push({ kind: "direction", directionId });
+  }
+  for (const openItemId of approvalIds) {
+    const item = scope.get("SELECT * FROM open_items WHERE id = ?", openItemId);
+    if (item === undefined) {
+      throw new LedgerError("open_item_not_found", `확인할 사항이 없다 (${openItemId})`);
+    }
+    if (!scopeApprovalFor(item, task, teammate)) {
+      throw new LedgerError(
+        "first_instruction_ref_invalid",
+        `처음 지시가 가리킬 수 있는 답은 그 작업과 그 팀원을 대상으로 한 승인에 대한 승인이라는 답이다 (${openItemId})`,
+      );
+    }
+    refs.push({ kind: "answer", openItemId });
+  }
+  return refs;
+}
+
+/** 그 승인이 그 작업과 그 팀원을 대상으로 한 승인에 대한 승인이라는 답인지. */
+function scopeApprovalFor(item: Row, task: Row, teammate: Party): boolean {
+  const target =
+    typeof item.teammate === "string" ? partyKey(storedParty(item.teammate) as Party) : null;
+  return (
+    item.kind === "approval" &&
+    item.task_id === task.id &&
+    target === partyKey(teammate) &&
+    item.answer_kind === "approve"
+  );
+}
+
+/**
+ * 배정의 허용 항목에 근거로 적은 승인을 확인한다. 근거로 적는 승인은 그 작업과 그 팀원을 대상으로 한 승인에 대한 승인이라는
+ * 답이어야 하고, 그 허용 항목은 그 승인의 대상 허용 항목 가운데 식별자와 판본이 같은 것이어야 한다. 승인받은 항목 가운데 일부만
+ * 넘기는 것은 된다. 승인이 지금도 유효한지는 따지지 않는다.
+ */
+function assertApprovalBases(
+  scope: WriteScope,
+  task: Row,
+  teammate: Party,
+  permits: readonly Permit[],
+): void {
+  for (const permit of permits) {
+    if (permit.basis.kind !== "approval") {
+      continue;
+    }
+    const item = scope.get("SELECT * FROM open_items WHERE id = ?", permit.basis.id) as Row;
+    if (!scopeApprovalFor(item, task, teammate)) {
+      throw new LedgerError(
+        "permit_basis_invalid",
+        `허용 항목의 근거로 적는 승인은 그 작업과 그 팀원을 대상으로 한 승인에 대한 승인이라는 답이다 (${permit.basis.id})`,
+      );
+    }
+    const approved = JSON.parse(String(item.permits)) as { permitId: string; version: number }[];
+    if (
+      !approved.some((one) => one.permitId === permit.permitId && one.version === permit.version)
+    ) {
+      throw new LedgerError(
+        "permit_basis_invalid",
+        `근거로 적은 승인의 대상 허용 항목에 식별자와 판본이 같은 것이 없다 (${permit.permitId}, ${permit.version}, ${permit.basis.id})`,
+      );
+    }
+  }
+}
+
+/**
+ * 처음 지시가 가리키는 승인들이 허용 항목에 근거로 적은 승인들과 같은지 확인한다. 범위에 쓰지 않은 승인이 쓴 것으로 남거나,
+ * 쓴 승인이 쓰지 않은 것으로 남지 않게 하려는 것이다.
+ */
+function assertApprovalsMatchBases(
+  permits: readonly Permit[],
+  approvalIds: readonly string[],
+): void {
+  const bases = new Set(
+    permits.filter((permit) => permit.basis.kind === "approval").map((permit) => permit.basis.id),
+  );
+  const pointed = new Set(approvalIds);
+  const unused = approvalIds.filter((id) => !bases.has(id));
+  const unpointed = [...bases].filter((id) => !pointed.has(id));
+  if (unused.length > 0) {
+    throw new LedgerError(
+      "first_instruction_ref_invalid",
+      `처음 지시가 가리킨 승인을 허용 항목의 근거로 적지 않았다 (${unused.join(", ")})`,
+    );
+  }
+  if (unpointed.length > 0) {
+    throw new LedgerError(
+      "first_instruction_ref_invalid",
+      `허용 항목의 근거로 적은 승인을 처음 지시가 가리키지 않았다 (${unpointed.join(", ")})`,
+    );
+  }
 }
 
 function nullableText(value: unknown): string | null {
@@ -598,6 +753,7 @@ function assignmentFields(read: Reader, row: Row): AssignmentFields {
       lastReport === undefined
         ? null
         : { kind: lastReport.kind as ReportKind, at: String(lastReport.received_at) },
+    deliverables: deliverablesOf(read, row),
   };
 }
 
@@ -613,6 +769,7 @@ function assignmentSummary(read: Reader, row: Row): AssignmentSummary {
       (instruction): InstructionSummary => ({
         id: String(instruction.id),
         kind: instruction.kind as InstructionKind,
+        cause: causeOf(read, "instruction", String(instruction.id)),
         createdSeq: Number(instruction.created_seq),
       }),
     );
@@ -631,6 +788,8 @@ export function assignmentView(read: Reader, row: Row): AssignmentView {
         content: String(instruction.content),
         reportId: nullableText(instruction.report_id),
         cited: JSON.parse(String(instruction.cited)) as CitedRef[],
+        refs: instructionRefs(read, String(instruction.id)),
+        cause: causeOf(read, "instruction", String(instruction.id)),
         createdAt: String(instruction.created_at),
         createdSeq: Number(instruction.created_seq),
         undelivered: instruction.undelivered === 1,

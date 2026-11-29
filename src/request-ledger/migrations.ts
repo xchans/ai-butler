@@ -597,6 +597,96 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    // 데이터 모델의 "open_items"에 더하는 컬럼(작업 26). 남긴 모듈과 순번, 출발 배정, 승인의 대상, 거두기다.
+    // 있던 줄의 남긴 모듈과 순번은 남긴 변경 이력에서, 답한 순번은 답한 변경 이력에서 채운다.
+    name: "확인할 사항의 대상과 거두기",
+    sql: `
+      ALTER TABLE open_items ADD COLUMN raised_by TEXT NOT NULL DEFAULT '';
+      ALTER TABLE open_items ADD COLUMN raised_seq INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE open_items ADD COLUMN resolved_seq INTEGER;
+      ALTER TABLE open_items ADD COLUMN report_id TEXT REFERENCES reports (id);
+      ALTER TABLE open_items ADD COLUMN assignment_id TEXT REFERENCES assignments (id);
+      ALTER TABLE open_items ADD COLUMN check_id TEXT REFERENCES checks (id);
+      ALTER TABLE open_items ADD COLUMN teammate TEXT;
+      ALTER TABLE open_items ADD COLUMN permits TEXT;
+      ALTER TABLE open_items ADD COLUMN answer_kind TEXT CHECK (answer_kind IN ('approve', 'deny'));
+      ALTER TABLE open_items ADD COLUMN voided_at TEXT;
+      ALTER TABLE open_items ADD COLUMN voided_seq INTEGER;
+      ALTER TABLE open_items ADD COLUMN voided_reason TEXT;
+
+      UPDATE open_items
+         SET raised_by = coalesce((
+               SELECT json_extract(actor, '$.module') FROM changes
+                WHERE target_kind = 'open_item' AND target_id = open_items.id
+                  AND action = 'raiseOpenItem'
+                ORDER BY seq LIMIT 1
+             ), ''),
+             raised_seq = coalesce((
+               SELECT write_seq FROM changes
+                WHERE target_kind = 'open_item' AND target_id = open_items.id
+                  AND action = 'raiseOpenItem'
+                ORDER BY seq LIMIT 1
+             ), 0),
+             resolved_seq = (
+               SELECT max(write_seq) FROM changes
+                WHERE target_kind = 'open_item' AND target_id = open_items.id
+                  AND action = 'resolveOpenItem'
+             );
+    `,
+  },
+  {
+    // 데이터 모델의 "directions, direction_targets"(작업 27). 방향 변경과, 준 때 대상에 있던 진행 중인 배정이다.
+    name: "방향 변경",
+    sql: `
+      CREATE TABLE directions (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        task_id TEXT REFERENCES tasks (id),
+        content TEXT NOT NULL,
+        via TEXT NOT NULL CHECK (via IN ('web', 'skill')),
+        applies_to TEXT CHECK (applies_to IN ('this_request', 'similar_future')),
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE direction_targets (
+        direction_id TEXT NOT NULL REFERENCES directions (id),
+        assignment_id TEXT NOT NULL REFERENCES assignments (id),
+        PRIMARY KEY (direction_id, assignment_id)
+      ) STRICT;
+    `,
+  },
+  {
+    // 데이터 모델의 "causes"(작업 28). 원인과 그 원인으로 한 쓰기가 남긴 것이다.
+    name: "원인",
+    sql: `
+      CREATE TABLE causes (
+        cause TEXT NOT NULL,
+        write_seq INTEGER NOT NULL,
+        target_kind TEXT NOT NULL
+          CHECK (target_kind IN ('instruction', 'open_item', 'notice', 'task', 'plan')),
+        target_id TEXT NOT NULL,
+        PRIMARY KEY (cause, write_seq, target_kind, target_id)
+      ) STRICT;
+    `,
+  },
+  {
+    // 데이터 모델의 "plans"(작업 29). 다음 작업 판단의 기록이다.
+    name: "다음 작업 판단의 기록",
+    sql: `
+      CREATE TABLE plans (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        basis_seq INTEGER NOT NULL,
+        answers TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX plans_by_request ON plans (request_id, created_seq);
+    `,
+  },
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

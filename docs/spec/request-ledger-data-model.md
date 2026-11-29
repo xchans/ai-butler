@@ -468,7 +468,7 @@ requests ─┬─ delegations
 causes (원인마다 남긴 것)
 ```
 
-`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`, `plan`이 더해진다. 보고 근거는 보고의 건에 함께 적고, 멈추는 사유는 배정의 건에 적는다. 지시와 보고, 보고 근거의 내용은 "본문은 옮겨 적지 않는다"에 따라 건에 적지 않고 식별자와 종류, 가리키는 것만 적는다.
+`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`, `plan`이 더해진다. 보고 근거는 보고의 건에 함께 적고, 멈추는 사유는 배정의 건에 적는다. 지시와 보고, 보고 근거, 방향 변경의 내용은 "본문은 옮겨 적지 않는다"에 따라 건에 적지 않고 식별자와 종류, 가리키는 것만 적는다. 확인할 사항을 남긴 건과 알릴 일을 남긴 건도 내용과 선택지를 적지 않고 종류와 대상, 가리키는 것만 적는다. 단독으로 남기든 다른 쓰기와 함께 남기든 같다. 버전 15까지 남긴 건에는 내용이 들어 있고 그대로 둔다.
 
 ### 있던 테이블에 더하는 컬럼
 
@@ -609,11 +609,11 @@ causes (원인마다 남긴 것)
 | `request_id` | TEXT, `requests(id)` 참조 | 요청 |
 | `task_id` | TEXT, 비어 있을 수 있음, `tasks(id)` 참조 | 작업에 준 것이면 그 작업 |
 | `content` | TEXT | 내용 |
-| `via` | TEXT | 창구 |
+| `via` | TEXT | 창구. 쓴 주체의 창구와 같은 값이다(`web`은 웹 화면, `skill`은 스킬) |
 | `applies_to` | TEXT, 비어 있을 수 있음 | 밝힌 적용 범위 |
 | `created_at`, `created_seq` | TEXT, INTEGER | 준 시각과 쓰기 순번 |
 
-`direction_targets`는 방향 변경을 준 때 대상 요청이나 작업에 있던 진행 중인 배정을 한 줄씩 적는다(`direction_id`, `assignment_id`). 그 뒤 다른 요청에서 옮겨 온 배정을 가려내려고 이력에서 다시 구하지 않고 적어 둔다. 전달할 배정은 이 줄의 배정 가운데 진행 중인 것뿐이고, 이어받은 배정으로 넘어가지 않는다. 그 배정의 작업이 다른 요청으로 옮겨져도 줄은 그대로다.
+`direction_targets`는 방향 변경을 준 때 대상 요청이나 작업에 있던 진행 중인 배정을 한 줄씩 적는다(`direction_id`는 `directions(id)` 참조, `assignment_id`는 `assignments(id)` 참조, 기본 키는 둘 모두). 그 뒤 다른 요청에서 옮겨 온 배정을 가려내려고 이력에서 다시 구하지 않고 적어 둔다. 전달할 배정은 이 줄의 배정 가운데 진행 중인 것뿐이고, 이어받은 배정으로 넘어가지 않는다. 그 배정의 작업이 다른 요청으로 옮겨져도 줄은 그대로다.
 
 ### `causes` (작업 28)
 

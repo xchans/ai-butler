@@ -27,6 +27,7 @@ import {
   type SetDelegationResult,
   setDelegation,
 } from "./delegation.ts";
+import { type AddDirectionInput, type AddDirectionResult, addDirection } from "./direction.ts";
 import {
   type ClearEndingInput,
   clearEnding,
@@ -86,9 +87,17 @@ import {
   type ResolveOpenItemInput,
   raiseOpenItem,
   resolveOpenItem,
+  type VoidOpenItemInput,
+  voidOpenItem,
 } from "./open-item.ts";
+import { type RecordPlanInput, type RecordPlanResult, recordPlan } from "./plan.ts";
 import { type SetProgressInput, setProgress } from "./progress.ts";
 import { type AddRevisionInput, type AddRevisionResult, addRevision } from "./record.ts";
+import {
+  type DeliverableCandidate,
+  type ListDeliverablesInput,
+  listDeliverables,
+} from "./relay.ts";
 import { type AddReportInput, type AddReportResult, addReport } from "./report.ts";
 import {
   type CreateRequestInput,
@@ -167,6 +176,7 @@ export type {
   SetDelegationInput,
   SetDelegationResult,
 } from "./delegation.ts";
+export type { AddDirectionInput, AddDirectionResult, DirectionView } from "./direction.ts";
 export type { TaskDisplay } from "./display.ts";
 export type {
   ClearEndingInput,
@@ -203,6 +213,7 @@ export type {
   CitedRef,
   FirstInstructionInput,
   InstructionKind,
+  InstructionRef,
 } from "./instruction.ts";
 export type {
   LinkRecordInput,
@@ -222,21 +233,41 @@ export type { MergeRequestsInput } from "./merge.ts";
 export type {
   AddNoticeInput,
   AddNoticeResult,
+  AttachedNoticeInput,
   ListNoticesFilter,
   MarkNoticeInput,
   Notice,
   NoticeKind,
   NoticeState,
+  TaskNoticeInput,
 } from "./notice.ts";
 export type {
+  AnswerKind,
   FollowUpWrite,
+  OpenItemFields,
   OpenItemKind,
+  OpenItemPermit,
   RaiseOpenItemInput,
   RaiseOpenItemResult,
   ResolveOpenItemInput,
+  VoidOpenItemInput,
 } from "./open-item.ts";
+export type {
+  PlanOutcome,
+  PlanTaskInput,
+  PlanView,
+  RecordPlanInput,
+  RecordPlanResult,
+} from "./plan.ts";
 export type { SetProgressInput } from "./progress.ts";
 export type { AddRevisionInput, AddRevisionResult } from "./record.ts";
+export type {
+  DeliverableAnswer,
+  DeliverableCandidate,
+  DeliverableDirection,
+  Deliverables,
+  ListDeliverablesInput,
+} from "./relay.ts";
 export type { AddReportInput, AddReportResult, ArtifactInput } from "./report.ts";
 export type {
   CreateRequestInput,
@@ -371,6 +402,8 @@ export type Ledger = {
   raiseOpenItem(actor: Actor, input: Reasoned<RaiseOpenItemInput>): RaiseOpenItemResult;
   /** 확인할 사항에 답해 푼다. 사용자만 답한다. 답에 따라 값을 함께 바꿀 수 있다. */
   resolveOpenItem(actor: Actor, input: Scoped<ResolveOpenItemInput>): void;
+  /** 비서가 자기 모듈이 남긴 풀리지 않은 질문이나 승인을 사유를 적어 거둔다. */
+  voidOpenItem(actor: Actor, input: Reasoned<VoidOpenItemInput>): void;
   /** 알릴 일을 남긴다. */
   addNotice(actor: Actor, input: Scoped<AddNoticeInput>): AddNoticeResult;
   /** 알릴 일을 전했다고 표시한다. */
@@ -389,6 +422,8 @@ export type Ledger = {
   setDelegation(actor: Actor, input: Scoped<SetDelegationInput>): SetDelegationResult;
   /** 맡긴 범위를 거둔다. 사용자만 쓴다. 그 범위를 따르던 작업은 어디에 있든 맡긴 작업에서 빠진다. */
   clearDelegation(actor: Actor, input: Scoped<ClearDelegationInput>): void;
+  /** 요청이나 작업에 방향 변경을 준다. 사용자만 쓴다. 그때 진행 중인 배정마다 전달할 것이 된다. */
+  addDirection(actor: Actor, input: Scoped<AddDirectionInput>): AddDirectionResult;
   /** 맡긴 작업에 배정과 처음 지시를 한 쓰기로 만든다. 비서만 쓴다. 같은 식별자로 다시 부르면 있던 것을 돌려준다. */
   assignTask(actor: Actor, input: Reasoned<AssignTaskInput>): AssignTaskResult;
   /** 진행 중이고 멈추는 사유도 이어 갈 수 없는 사유도 없는 배정에 지시를 더한다. 비서만 쓴다. */
@@ -408,6 +443,16 @@ export type Ledger = {
    * 지시는 식별자와 종류, 남긴 순번만, 보고는 마지막 보고의 종류와 시각만 나온다. 내용은 요청 조회의 배정에서 본다.
    */
   listAssignments(filter?: ListAssignmentsFilter): AssignmentSummary[];
+  /**
+   * 만들기 전의 배정에 전할 것. 이어받을 배정과 새 배정의 팀원과 권한 범위를 주면, 그 이어받은 관계에 출발 배정이 있는
+   * 답마다 전할 수 있는지와 이미 전했는지를 돌려준다. 한 시점의 내용이다.
+   */
+  listDeliverables(input: ListDeliverablesInput): DeliverableCandidate[];
+  /**
+   * 다음 작업 판단의 기록을 남긴다. 비서만 쓴다. 판단한 기준이 지금의 기준 순번과 다르면 거부하고, 결과로 더할 작업들과
+   * 질문 하나와 그 알릴 일을 기록과 한 쓰기로 저장한다. 같은 원인으로 다시 부르면 있던 묶음을 돌려준다.
+   */
+  recordPlan(actor: Actor, input: Reasoned<RecordPlanInput>): RecordPlanResult;
   /**
    * 요청의 목록을 계산한 상태, 차례, 작업별 표시, 끝내기로 한 사유와 닫힘과 함께 정해진 순서로 돌려준다.
    * 적지 않으면 열린 요청의 목록이고, 닫힌 요청은 따로 조회한다. 내 차례인 것만, 상태별로, 닫힌 이유별로 거를 수 있다.
@@ -489,6 +534,7 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     reopenRequest: writer("reopenRequest", reopenRequest),
     raiseOpenItem: writer("raiseOpenItem", raiseOpenItem),
     resolveOpenItem: writer("resolveOpenItem", resolveOpenItem),
+    voidOpenItem: writer("voidOpenItem", voidOpenItem),
     addNotice: writer("addNotice", addNotice),
     markNoticeDelivered: writer("markNoticeDelivered", markNoticeDelivered),
     markNoticeSeen: writer("markNoticeSeen", markNoticeSeen),
@@ -498,6 +544,7 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     setProgress: writer("setProgress", setProgress),
     setDelegation: writer("setDelegation", setDelegation),
     clearDelegation: writer("clearDelegation", clearDelegation),
+    addDirection: writer("addDirection", addDirection),
     assignTask: writer("assignTask", assignTask),
     addInstruction: writer("addInstruction", addInstruction),
     addReport: writer("addReport", addReport),
@@ -506,6 +553,8 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     endAssignment: writer("endAssignment", endAssignment),
     stopAssignment: writer("stopAssignment", stopAssignment),
     listAssignments: (filter) => listAssignments(opened(), filter),
+    listDeliverables: (input) => listDeliverables(opened(), input),
+    recordPlan: writer("recordPlan", recordPlan),
     listRequests: (filter) => listRequests(opened(), filter),
     getRequest: (requestId) => getRequest(opened(), requestId),
     changesSince: (seq) => changesSince(opened(), seq),

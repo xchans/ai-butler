@@ -16,6 +16,7 @@ import {
 } from "./evidence.ts";
 import { checkedFields, distinctTexts, oneOf, optionalText, requiredText } from "./input.ts";
 import { existingRequest, existingTask } from "./lookup.ts";
+import { checkedTaskNotice, insertNotice, type TaskNoticeInput } from "./notice.ts";
 import { anyAfter, evidenceSinceRevert, hasLaterRevision } from "./ordering.ts";
 import { checkedParty, sameParty } from "./party.ts";
 import type { WriteGrounds } from "./request.ts";
@@ -68,7 +69,14 @@ export type UpdateTaskInput = WriteGrounds & {
   readonly dependsOn?: readonly string[];
 };
 
-export type CompleteTaskInput = WriteGrounds & { readonly taskId: string };
+export type CompleteTaskInput = WriteGrounds & {
+  readonly taskId: string;
+  /**
+   * 함께 남길 알릴 일. 같은 요청의 다른 작업을 대상으로 적을 수 있고, 적지 않으면 그 작업에 단다. 완료와 한 쓰기로
+   * 저장하고, 어긋나면 완료도 저장하지 않는다.
+   */
+  readonly notice?: TaskNoticeInput | null;
+};
 
 /** 비서가 취소할 때는 쓰기에 사유(`reason`)를 꼭 적는다. */
 export type CancelTaskInput = WriteGrounds & { readonly taskId: string };
@@ -321,17 +329,41 @@ function waitingForStatus(
  * 근거를 달았으면 처음 정하는 값에 반영된 근거가 된다.
  */
 export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
-  const fields = checkedFields(input, "addTask의 인자", [
-    "requestId",
-    "work",
-    "status",
-    "assignee",
-    "waitingFor",
-    "dependsOn",
-    "delegated",
-    "evidence",
-  ]);
+  const fields = checkedFields(input, "addTask의 인자", ["requestId", ...TASK_FIELD_NAMES]);
   const requestId = String(existingRequest(scope, fields.requestId).id);
+  return { id: insertTask(scope, preparedTask(scope, requestId, fields)) };
+}
+
+/** 더할 작업 하나가 받는 항목. 요청은 부르는 쪽이 정한다. */
+export const TASK_FIELD_NAMES = [
+  "work",
+  "status",
+  "assignee",
+  "waitingFor",
+  "dependsOn",
+  "delegated",
+  "evidence",
+] as const;
+
+/** 검사를 마친, 더할 작업 하나. */
+export type TaskDraft = {
+  readonly requestId: string;
+  readonly work: string;
+  readonly facts: Record<FactName, FactState>;
+  readonly dependsOn: readonly string[];
+  readonly delegationId: string | null;
+  readonly evidence: CheckedEvidence;
+};
+
+/**
+ * 더할 작업 하나를 검사한다. 쓰지 않는다. 여러 작업을 한 쓰기로 더할 때 모두 검사한 뒤 `insertTask`로 저장한다.
+ * 먼저 끝나야 하는 작업은 이미 있는 그 요청의 작업이어야 한다.
+ */
+export function preparedTask(
+  scope: WriteScope,
+  requestId: string,
+  fields: Record<string, unknown>,
+): TaskDraft {
   if (fields.delegated !== undefined && typeof fields.delegated !== "boolean") {
     throw new LedgerError(
       "invalid_argument",
@@ -369,6 +401,12 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
     assignee: first(assignee, fields.assignee, fields.assignee !== undefined),
     waitingFor: first(waitingFor, fields.waitingFor, fields.waitingFor !== undefined),
   };
+  return { requestId, work, facts, dependsOn, delegationId, evidence };
+}
+
+/** 검사를 마친 작업을 저장하고 변경 이력을 남긴다. 요청의 작업이 바뀐 순번도 이 쓰기다. */
+export function insertTask(scope: WriteScope, draft: TaskDraft): string {
+  const { requestId, work, facts, dependsOn, delegationId, evidence } = draft;
   const id = scope.newId();
   const columns: [string, string | number | null][] = [
     ["id", id],
@@ -414,7 +452,7 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
     },
     evidence: evidenceJson(evidence),
   });
-  return { id };
+  return id;
 }
 
 /**
@@ -784,8 +822,9 @@ function assistantClearsWaiting(row: Row, evidence: CheckedEvidence, rejected: F
  * 사용자가 되돌린 완료나 취소에 달았던 근거는 시각이 어떻게 적혀 있든 이 하나로 세지 않는다.
  */
 export function completeTask(scope: WriteScope, input: CompleteTaskInput): void {
-  const fields = checkedFields(input, "completeTask의 인자", ["taskId", "evidence"]);
+  const fields = checkedFields(input, "completeTask의 인자", ["taskId", "evidence", "notice"]);
   const row = unfinishedTask(scope, fields.taskId);
+  const notice = checkedTaskNotice(scope, fields.notice, String(row.request_id), String(row.id));
   // 보고 근거는 작업의 완료에 달 수 있다. 사용자는 확인 내용의 조건 없이 단다.
   const evidence = checkedEvidence(scope, fields.evidence, { artifacts: true });
   if (scope.actor.kind !== "user") {
@@ -822,6 +861,9 @@ export function completeTask(scope: WriteScope, input: CompleteTaskInput): void 
     rejectCorrected(rejected);
   }
   finishTask(scope, row, "done", evidence);
+  if (notice !== null) {
+    insertNotice(scope, { requestId: String(row.request_id), openItemId: null, ...notice }, null);
+  }
 }
 
 /**

@@ -149,14 +149,22 @@ export function readRequestRows(db: LedgerDb, request: Row): RequestRows {
     tasks: all("SELECT * FROM tasks WHERE request_id = ? ORDER BY added_seq, rowid"),
     dependsOn,
     holds: all("SELECT * FROM holds WHERE request_id = ? ORDER BY rowid"),
-    openItems: all("SELECT * FROM open_items WHERE request_id = ? ORDER BY rowid"),
+    openItems: all(
+      `SELECT open_items.*,
+              (SELECT cause FROM causes
+                WHERE target_kind = 'open_item' AND target_id = open_items.id
+                ORDER BY write_seq LIMIT 1) AS cause
+         FROM open_items WHERE request_id = ? ORDER BY rowid`,
+    ),
   };
 }
 
 /** 사용자의 답을 기다리는 확인할 사항인지. 풀리지 않은 질문과 승인이다. */
 function awaitsUser(openItem: Row): boolean {
   return (
-    openItem.resolved_at === null && (openItem.kind === "question" || openItem.kind === "approval")
+    openItem.resolved_at === null &&
+    openItem.voided_at === null &&
+    (openItem.kind === "question" || openItem.kind === "approval")
   );
 }
 

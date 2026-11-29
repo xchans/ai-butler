@@ -294,6 +294,42 @@ export function assignmentFor(
   };
 }
 
+/**
+ * 7단계에서 확인할 사항의 조회에 더한 항목들. 보고, 배정, 대상, 원인 없이 남긴 풀리지 않은 확인할 사항의 값이다.
+ * 남긴 모듈과 남긴 쓰기 순번은 그 쓰기를 한 때 적어 둔 값을 넘긴다.
+ */
+export function plainOpenItem(raisedBy: string, raisedSeq: number) {
+  return {
+    state: "unresolved",
+    raisedBy,
+    raisedSeq,
+    resolvedSeq: null,
+    cause: null,
+    reportId: null,
+    assignmentId: null,
+    checkId: null,
+    teammate: null,
+    permits: null,
+    answerKind: null,
+    voidedAt: null,
+    voidedSeq: null,
+    voidedReason: null,
+  } as const;
+}
+
+/**
+ * 사용자가 요청이나 작업에 방향 변경을 주고, 전달 지시(`relay`)가 가리킬 모습을 돌려준다.
+ * 7단계부터 전달 지시는 그때 그 배정에 전달할 것으로 나오는 답이나 방향 변경을 가리켜야 한다.
+ */
+export function givenDirection(ledger: Ledger, requestId: string, taskId?: string) {
+  const { id } = ledger.addDirection(user, {
+    requestId,
+    ...(taskId === undefined ? {} : { taskId }),
+    content: "환불은 하지 않기로 했어요",
+  });
+  return { kind: "direction", directionId: id } as const;
+}
+
 /** 지어낸 주체들. */
 export const jiwon: Party = {
   kind: "person",

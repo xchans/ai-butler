@@ -147,7 +147,7 @@ function summary(db: LedgerDb, row: Row): RequestSummary {
     }),
     holds: rows.holds.map(holdView),
     unresolvedOpenItems: rows.openItems
-      .filter((openItem) => openItem.resolved_at === null)
+      .filter((openItem) => openItem.resolved_at === null && openItem.voided_at === null)
       .map(openItemView),
     hasDelegatedTasks: rows.tasks.some((task) => task.delegation_id !== null),
   };

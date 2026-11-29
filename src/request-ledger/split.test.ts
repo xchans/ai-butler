@@ -5,10 +5,13 @@ import type { TestContext } from "node:test";
 import { test } from "node:test";
 import { type Change, type Ledger, type LedgerErrorCode, openLedger } from "./index.ts";
 import {
+  assignmentFor,
   at,
   connector,
+  coordination,
   csTeam,
   jiwon,
+  lastWriteSeq,
   me,
   minsu,
   openTestLedger,
@@ -2168,6 +2171,112 @@ test("S23: 한 답에서 같은 기록의 끊었다는 표시가 여러 번 바�
       reasons,
       steps.map((_, index) => `${index + 1}번째`),
       what,
+    );
+  }
+});
+
+// 작업 30(묶음을 바꿀 때의 맡긴 범위). 옮기기와 나누기에서 확인 내용과 방향 변경. S40, S43, S47.
+
+test("S40, S43, S47: 배정과 지시와 보고와 확인 내용과 방향 변경이 있는 작업 하나만 다른 요청으로 옮기거나 나누면, 그것들이 작업을 따라가고 그 변경 이력이 옮겨 간 요청의 조회에 나온다", (t) => {
+  for (const how of ["moveTask", "splitRequest"] as const) {
+    const { ledger, clock } = openTestLedger(t);
+    const { id: from } = ledger.createRequest(triage, { decided: { title: "원래 요청" } });
+    const { id: to } = ledger.createRequest(triage, { decided: { title: "받는 요청" } });
+    const { id: taskId } = ledger.addTask(triage, { requestId: from, work: "결제 내역 수정" });
+    ledger.addTask(triage, { requestId: from, work: "남는 작업" });
+    ledger.setDelegation(user, { requestId: from, content: "전체", whole: true });
+    const { id: assignmentId, instructionId } = ledger.assignTask(
+      coordination,
+      assignmentFor(ledger, from, taskId),
+    );
+    ledger.addReport(coordination, {
+      id: "report-result",
+      assignmentId,
+      kind: "result",
+      content: "끝냈다",
+      artifacts: [{ title: "수정 내역", content: "건 1~3" }],
+    });
+    // 시계가 뒤로 간 뒤에 남긴 확인 내용과 방향 변경이다.
+    clock.set("08:00");
+    const { id: checkId } = ledger.recordCheck(verifier, {
+      taskId,
+      verdict: "unmet",
+      evidence: [revisionMaker(ledger)("07:50")],
+    });
+    const { id: toTask } = ledger.addDirection(user, {
+      requestId: from,
+      taskId,
+      content: "이름을 가린다",
+    });
+    const { id: toRequest } = ledger.addDirection(user, {
+      requestId: from,
+      content: "요청에 준 것",
+    });
+    const fromSeqBefore = ledger.getRequest(from).tasksSeq;
+    let target = to;
+    if (how === "moveTask") {
+      ledger.moveTask(user, { taskId, toRequestId: to });
+    } else {
+      target = ledger.splitRequest(user, {
+        requestId: from,
+        taskIds: [taskId],
+        decided: { title: "나눈 요청" },
+      }).id;
+    }
+    const seq = lastWriteSeq(ledger);
+    const view = ledger.getRequest(target);
+    assert.deepEqual(
+      view.directions.map((direction) => [direction.id, direction.requestId, direction.taskId]),
+      [[toTask, target, taskId]],
+      how,
+    );
+    assert.deepEqual(
+      ledger.getRequest(from).directions.map((direction) => direction.id),
+      [toRequest],
+      how,
+    );
+    assert.deepEqual(
+      view.checks.map((check) => check.id),
+      [checkId],
+      how,
+    );
+    // 옮겨 오기 전에 쌓인 배정, 지시, 보고, 확인 내용, 방향 변경의 이력이 옮겨 간 요청에 나온다.
+    const kinds = new Set(
+      view.changes
+        .filter((change) => change.writeSeq < seq)
+        .map((change) => `${change.target.kind}:${change.target.id}`),
+    );
+    for (const key of [
+      `assignment:${assignmentId}`,
+      `instruction:${instructionId}`,
+      "report:report-result",
+      `check:${checkId}`,
+      `direction:${toTask}`,
+    ]) {
+      assert.ok(kinds.has(key), `${how}: ${key}`);
+    }
+    assert.equal(kinds.has(`direction:${toRequest}`), false, how);
+    // 두 요청의 건에 함께 옮긴 확인 내용과 방향 변경이 적힌다.
+    const sides = ledger
+      .changesSince(0)
+      .filter((change) => change.writeSeq === seq && change.target.kind === "request");
+    for (const side of sides) {
+      const moved = (side.after as { moved?: Record<string, unknown> }).moved;
+      assert.deepEqual(
+        [moved?.checks, moved?.directions],
+        [[checkId], [toTask]],
+        `${how}: ${side.target.id}`,
+      );
+    }
+    assert.ok(sides.length >= 2, how);
+    // 두 요청의 작업이 바뀐 순번이 이 쓰기가 된다.
+    assert.deepEqual([ledger.getRequest(from).tasksSeq, view.tasksSeq], [seq, seq], how);
+    assert.ok(fromSeqBefore < seq, how);
+    // 작업에 준 방향 변경은 그 배정에 그대로 전달할 것이다.
+    assert.deepEqual(
+      view.assignments[0]?.deliverables.directions.map((one) => one.directionId),
+      [toTask, toRequest],
+      how,
     );
   }
 });
