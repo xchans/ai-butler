@@ -2,7 +2,7 @@
 
 [request-ledger 스펙](SPEC-request-ledger.md)이 정한 "저장하는 것"을 SQLite 테이블과 컬럼으로 옮긴 문서다. 규칙은 스펙이 정하고, 이 문서는 그 규칙을 지키는 데 필요한 값을 어디에 두는지만 정한다. 둘이 어긋나면 스펙이 맞고 이 문서를 고친다. 테이블을 바꿀 때는 이 문서를 먼저 고치고 `src/request-ledger/migrations.ts`에 마이그레이션을 더한다.
 
-1~5단계의 테이블은 확정이고, 6단계(맡긴 일과 팀원의 작업)의 테이블은 잠정이다. 6단계는 `coordination`과 `agent-runtime` 스펙을 쓴 뒤에 다시 본다.
+1~5단계의 테이블은 구현돼 있다. 6단계(맡긴 일과 팀원의 작업)의 테이블은 `coordination`과 `agent-runtime` 스펙을 쓴 뒤에 "6단계의 테이블"에 정했다.
 
 ## 공통 규칙
 
@@ -10,7 +10,7 @@
 - **식별자** — 원장을 열 때 받은 `newId`로 만든 `TEXT`다. 변경 이력만 자동으로 늘어나는 순번을 쓴다.
 - **예/아니오** — `INTEGER`에 `0`과 `1`만 쓰고 `CHECK`로 막는다.
 - **정해진 값** — 상태나 종류처럼 값이 정해진 컬럼은 스펙의 코드를 `TEXT`로 저장하고 `CHECK`로 막는다. `changes`의 `target_kind`와 `action`만 예외다. 작업이 늘 때마다 값이 늘고 마이그레이션 1이 만든 테이블이라 `CHECK`를 걸지 않으며, 쓰기 함수가 정해진 값만 쓴다.
-- **지금 유효한 것만 둔다** — 푼 보류, 끊은 연결, 거둔 사유와 그때까지 채운 확인은 테이블에서 지우고 변경 이력에만 남긴다. 요청, 작업, 기록, 판본, 확인할 사항, 알릴 일, 준비 자료는 지우지 않는다.
+- **지금 유효한 것만 둔다** — 푼 보류, 끊은 연결, 거둔 사유와 그때까지 채운 확인은 테이블에서 지우고 변경 이력에만 남긴다. 요청, 작업, 기록, 판본, 확인할 사항, 알릴 일, 준비 자료는 지우지 않는다. 6단계의 테이블도 지우지 않는다. 거둔 맡긴 범위와 거둔 확인할 사항은 거뒀다는 값을 적어 남긴다. 배정이 그것들을 식별자로 가리키기 때문이다.
 - **보호에 쓰는 값은 처음부터 적는다** — 사용자가 만든 연결, 사용자가 바로잡은 시각처럼 뒤 작업의 검사가 읽는 값은, 그 일이 처음 일어날 수 있는 작업부터 기록한다. 검사를 더하는 작업이 뒤에 있어도 그 전에 생긴 사용자의 지시를 잊지 않는다. 아래 표의 "처음 쓰는 작업"이 이 기준이다.
 - **기존 줄이 있는 테이블에 컬럼을 더할 때** — 비울 수 없는 컬럼은 상수 기본값으로 더한 뒤 실제 값으로 채운다. 마이그레이션 1과 2는 고치지 않는다.
 - **색인** — 아래에 적은 것만 만든다. 나머지는 조회가 느려질 때 더한다.
@@ -436,37 +436,217 @@ changes (모든 쓰기)
 | 요청의 상태 | `closed_reason`이 있으면 닫힘. 없으면 작업들의 `status`와 `endings`에 줄이 있는지로 접수와 진행 중을 가린다 |
 | 작업의 표시 | 스펙의 표를 위에서부터 본다. 요청의 닫힘, `endings.decided_seq`와 `tasks.added_seq`와 `keep_going`, `holds`, `task_dependencies`와 선행 작업의 `status`, 작업의 `status` |
 | 작업의 차례 | 표시가 닫힌 요청의 남은 작업, 멈춰야 함, 보류이면 `turn`이 있어도 없다. 나머지 표시에서는 `turn`이 있으면 그 값, 없으면 표시에 따라 `waiting_for`나 `assignee` |
-| 요청의 차례, 내 차례인 요청 | 끝나지 않은 작업들의 차례. 열린 요청이면 풀리지 않은 질문과 승인(`open_items`)이 있을 때 사용자를 더한다. 닫힌 요청에는 더하지 않는다 |
+| 요청의 차례, 내 차례인 요청 | 끝나지 않은 작업들의 차례. 열린 요청이면 풀리지 않은 질문과 승인(`open_items`)이 있을 때 사용자를 더한다. 닫힌 요청에는 더하지 않는다. 6단계부터 거둔 것(`voided_seq`가 있는 줄)은 풀리지 않은 것으로 세지 않는다 |
 | 다음 작업 미정 | 열린 요청에 끝나지 않은 작업이 없고 `endings`에 줄이 없다 |
 | 완료를 확인한 방식 | `tasks.finished_by` |
 | 남은 확인 | 사유(또는 닫힌 이유)에 필요한 확인에서 `confirmations`에 있는 것을 뺀 것 |
 | 목록의 순서 | `user_order`, `urgency`, `importance`, `due`, `created_at`, `created_seq` |
 | 밝히지 않은 적용 범위 | `changes.action`과 스펙의 기본값 |
 
-## 6단계의 테이블 (잠정)
+## 6단계의 테이블
 
-`coordination`과 `agent-runtime` 스펙을 쓴 뒤에 확정한다. 1~5단계의 테이블이 이것들을 막지 않는지 보려고 적어 둔다.
+스펙의 "맡긴 일과 팀원의 작업"을 옮긴 것이다. 1~5단계의 마이그레이션은 고치지 않고, 6단계의 작업마다 마이그레이션을 더한다. "만드는 작업"은 [todo.md](../tasks/todo.md)의 작업 번호다.
 
-| 테이블이나 컬럼 | 저장하는 것 |
-|---|---|
-| `delegations` | 맡긴 범위. 식별자, 맡긴 요청, 내용, 요청 전체인지, 맡긴 시각과 쓰기 순번 |
-| `tasks.delegation_id` | 맡긴 작업이라는 표시와 따르는 맡긴 범위. 비어 있으면 맡긴 작업이 아니다 |
-| `assignments` | 배정. 작업, 팀원(주체), 할 일, 기대한 결과, 넘긴 도구와 권한의 범위, 상태, 이어받은 배정(유일), 만든 시각과 쓰기 순번 |
-| `instructions` | 지시. 배정, 종류, 내용, 보낸 시각과 쓰기 순번, 가리키는 보고·답·방향 변경, 인용한 근거 참조 |
-| `reports` | 보고. 배정, 실행 도구가 붙인 id(배정 안에서 유일), 종류, 내용, 받은 시각과 쓰기 순번 |
-| `artifacts` | 보고 근거. 보고, 보고 안에서의 순서, 제목, 내용, 어디서 확인했는지 |
-| `checks` | 확인 내용. 요청, 작업(비어 있으면 약속한 일), 판정, 부족한 점, 남긴 쓰기 순번 |
-| `check_evidence` | 확인 내용이 본 근거. 확인 내용마다 판본이나 보고 근거 한 줄씩 |
-| `directions` | 방향 변경. 요청, 작업, 내용, 창구, 시각과 쓰기 순번, 적용 범위 |
-| `open_items.report_id` | 확인할 사항이 어느 보고에서 나왔는지 |
+| 테이블 | 저장하는 것 | 만드는 작업 |
+|---|---|---|
+| `delegations` | 맡긴 범위 | 21 |
+| `assignments` | 배정과 멈추는 사유 | 22 (배정), 24 (멈추는 사유) |
+| `instructions`, `instruction_refs` | 지시와 지시가 가리키는 답·방향 변경 | 22 (처음 지시), 23 (나머지) |
+| `reports`, `artifacts` | 보고와 보고 근거 | 23 |
+| `checks`, `check_evidence` | 확인 내용과 본 근거 | 25 |
+| `directions`, `direction_targets` | 방향 변경과 그때 있던 배정 | 27 |
+| `causes` | 원인과 그 원인으로 남긴 것 | 28 |
+| `plans` | 다음 작업 판단의 기록 | 29 |
 
-`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`이 더해진다.
+```
+requests ─┬─ delegations
+          ├─ tasks ─┬─ assignments ─┬─ instructions ── instruction_refs
+          │         │               └─ reports ── artifacts
+          │         └─ checks ── check_evidence
+          ├─ directions ── direction_targets
+          └─ plans
+causes (원인마다 남긴 것)
+```
 
-확정할 때 함께 정할 것이다.
+`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`, `plan`이 더해진다. 보고 근거는 보고의 건에 함께 적고, 멈추는 사유는 배정의 건에 적는다.
 
-- 맡기기 전에 바로잡은 값인지는 시각과 쓰기 순번을 섞어 비교할 수 없다. 맡길 때 `tasks`의 `_corrected_at`을 비우는 식으로 보호 상태를 바꿀지, 정정의 쓰기 순번을 따로 둘지 정한다.
-- 같은 시각에 더한 지시와 보고, 한 보고의 여러 근거도 더한 순서대로 돌려줘야 하므로 쓰기 순번과 보고 안에서의 순서로 정렬한다.
-- 방향 변경을 전달할 배정은 방향 변경을 준 때 그 요청에 있던 배정이어야 한다. 그 뒤 다른 요청에서 옮겨 온 배정을 가려내도록, 그때의 대상 배정을 적어 둘지 이력에서 다시 구할지 정한다.
+### 있던 테이블에 더하는 컬럼
+
+**`requests`**
+
+| 컬럼 | 타입 | 내용 | 작업 |
+|---|---|---|---|
+| `tasks_seq` | INTEGER | 이 요청의 작업이 마지막으로 바뀐 쓰기 순번. 작업이 더해지거나, 옮겨 오거나 나가거나, 완료·취소되거나 되돌려진 것을 센다. 기록 연결은 세지 않는다 | 21 |
+| `delegation_seq` | INTEGER, 비어 있을 수 있음 | 맡긴 범위가 마지막으로 바뀐 쓰기 순번. 이 요청의 맡긴 범위를 정하거나 바꾸거나 거둔 쓰기, 이 요청에 있는 작업이 따르는 맡긴 범위(다른 요청에서 정한 것 포함)를 바꾸거나 거둔 쓰기, 이 요청의 맡긴 작업이 늘거나 준 쓰기를 센다. 작업이 하나도 없는 요청의 맡긴 범위를 바꿔도 바뀐다 | 21 |
+| `promise_seq` | INTEGER, 비어 있을 수 있음 | 약속한 결과가 마지막으로 바뀐 쓰기 순번. 해 주기로 한 일이든 결과를 알릴 사람이든 센다. 합치면서 다른 요청의 약속한 결과를 가져온 것도 센다 | 21 |
+
+- `promise_work_seq`는 그대로 두고 확인 내용을 판정으로 세는 데만 쓴다. 결과를 알릴 사람만 바뀌면 `promise_seq`만 바뀐다.
+- **있던 줄** — `added_seq`나 `finished_seq`를 옮겨 적지 않고 변경 이력에서 복원한다. `tasks_seq`는 그 요청에서 작업을 더하거나, 옮겨 오거나 내보내거나(합치기와 나누기 포함), 완료·취소하거나 되돌린 건 가운데 가장 큰 쓰기 순번이고, 없으면 `created_seq`다. `promise_seq`는 약속한 결과가 바뀐 건 가운데 가장 큰 쓰기 순번이다. `delegation_seq`는 비워 둔다.
+- **다음 작업 판단의 기준 순번**은 저장하지 않는다. `tasks_seq`, `delegation_seq`, `promise_seq`와, `request_id`가 이 요청이고 `task_id`가 빈 `checks`의 가장 큰 `created_seq` 가운데 가장 큰 값이다.
+
+**`tasks`**
+
+| 컬럼 | 타입 | 내용 | 작업 |
+|---|---|---|---|
+| `delegation_id` | TEXT, 비어 있을 수 있음, `delegations(id)` 참조 | 맡긴 작업이라는 표시와 따르는 맡긴 범위. 비어 있으면 맡긴 작업이 아니다 | 21 |
+| `delegated_seq` | INTEGER, 비어 있을 수 있음 | 맡긴 작업이 된 쓰기 순번. 맡긴 작업에서 빠지면 비운다 | 21 |
+| `status_corrected_seq`, `assignee_corrected_seq`, `waiting_corrected_seq` | INTEGER, 비어 있을 수 있음 | 사용자가 그 값을 마지막으로 바로잡은 쓰기 순번. 사용자의 쓰기가 `_corrected_at`을 새로 적을 때만 함께 적는다. 비서의 쓰기가 있던 `_corrected_at`을 그대로 다시 적는 경우에는 바꾸지 않는다. 있던 줄은 비워 둔다 | 21 |
+| `last_finished_seq` | INTEGER, 비어 있을 수 있음 | 마지막으로 완료나 취소로 끝난 쓰기 순번. 되돌려도 비우지 않는다. 있던 줄은 변경 이력에서 그 작업을 완료하거나 취소한 건 가운데 가장 큰 쓰기 순번으로 채운다. 지금은 되돌려져 `finished_seq`가 빈 작업도 채운다 | 21 |
+
+- **맡기기 전에 바로잡은 값** — 맡긴 작업이고 그 값의 `_corrected_seq`가 비어 있거나 `delegated_seq`보다 앞이면, 비서가 근거 없이 담당과 대기 대상을 바꾸고 상태를 `todo`, `in_progress`, `waiting` 사이에서 옮길 수 있다(`updateTask`). 시각이 같은 쓰기를 가리려고 순번으로 비교한다. 6단계 전에 바로잡은 값은 순번이 비어 있어 맡기기 전의 것으로 본다. `completeTask`와 `cancelTask`의 검사는 달라지지 않고 그대로 `_corrected_at`을 쓴다. 사용자가 상태를 바로잡은 작업은 맡긴 뒤에도 비서가 그 뒤의 근거 없이 완료하거나 취소할 수 없다.
+
+**`open_items`**
+
+| 컬럼 | 타입 | 내용 | 작업 |
+|---|---|---|---|
+| `raised_by` | TEXT | 남긴 모듈. 있던 줄은 남긴 변경 이력의 주체에서 채운다 | 26 |
+| `raised_seq` | INTEGER | 남긴 쓰기 순번. 있던 줄은 남긴 변경 이력에서 채운다 | 26 |
+| `resolved_seq` | INTEGER, 비어 있을 수 있음 | 답한 쓰기 순번. 있던 줄은 답한 변경 이력에서 채운다 | 26 |
+| `report_id` | TEXT, 비어 있을 수 있음, `reports(id)` 참조 | 어느 보고에서 나왔는지 | 26 |
+| `assignment_id` | TEXT, 비어 있을 수 있음, `assignments(id)` 참조 | 질문이 보고 대신 가리키는 배정 | 26 |
+| `check_id` | TEXT, 비어 있을 수 있음, `checks(id)` 참조 | 질문이 배정과 함께 가리키는 확인 내용 | 26 |
+| `teammate` | TEXT (주체), 비어 있을 수 있음 | 승인의 대상 팀원, 또는 질문에 적은 팀원 | 26 |
+| `permits` | TEXT (JSON), 비어 있을 수 있음 | 승인의 대상 허용 항목들, 또는 질문에 적은 필요한 허용 항목들. `[{"permitId":"…","version":3}]` | 26 |
+| `answer_kind` | TEXT, 비어 있을 수 있음 | 대상을 적은 승인의 답. `approve`, `deny` | 26 |
+| `voided_at`, `voided_seq`, `voided_reason` | TEXT, INTEGER, TEXT, 비어 있을 수 있음 | 거둔 시각, 쓰기 순번, 사유 | 26 |
+
+- `report_id`와 `assignment_id`는 함께 적지 않는다. `check_id`는 `assignment_id`가 있을 때만 적고, 그 배정의 작업에 대한 확인 내용이어야 한다. 출발 배정은 `report_id`가 있으면 그 보고의 배정, 없으면 `assignment_id`다.
+- 대상을 적은 승인은 `kind`가 `approval`이고 `teammate`와 `permits`가 있는 줄이다. `task_id`가 있어야 한다.
+- 풀리지 않은 것은 `resolved_at`과 `voided_at`이 모두 빈 줄이다. 둘이 함께 있는 줄은 없다. 목록, 차례, 작업에 달린 풀리지 않은 확인할 사항, 답하기가 모두 이 정의를 쓴다. 답을 근거로 받는 쓰기와 `plans.answers`는 `resolved_at`이 있는 줄만 받는다.
+- `kind`가 `approval`인 줄은 `teammate`와 `permits`가 둘 다 있거나 둘 다 없다. `question`인 줄은 둘을 따로 적을 수 있어, 명부에 없는 것만 필요한 질문은 `teammate`만 적는다. `permits`는 있으면 한 건 이상이다. 대상을 적은 승인의 답은 `answer_kind`에 적고 덧붙인 글은 `answer`에 적는다. 글이 없으면 `answer`는 비운다. 답 근거를 조회할 때는 `answer_kind`를 함께 돌려준다.
+
+`notices`에는 컬럼을 더하지 않는다. 전하지 않은 것과 보지 않은 것을 조회할 때 `open_item_id`가 가리키는 줄의 `voided_at`을 본다.
+
+### `delegations` (작업 21)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 맡긴 범위의 식별자 |
+| `request_id` | TEXT, `requests(id)` 참조 | 맡긴 요청. 요청이 합쳐져도 바꾸지 않는다 |
+| `content` | TEXT | 무엇까지 맡겼는지 적은 내용 |
+| `whole` | INTEGER 0/1 | 요청 전체를 맡겼는지 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 맡긴 시각과 쓰기 순번 |
+| `content_seq` | INTEGER | 내용이 마지막으로 바뀐 쓰기 순번. 처음에는 `created_seq`와 같다 |
+| `cleared_at`, `cleared_seq` | TEXT, INTEGER, 비어 있을 수 있음 | 거둔 시각과 쓰기 순번. 비어 있으면 유효하다 |
+
+색인: `(request_id)`. 한 요청에 유효한 줄은 하나다. A를 조회하면 A의 줄과, A로 합쳐진 요청들의 줄, A의 작업이 `delegation_id`로 가리키는 줄을 함께 돌려준다.
+
+### `assignments` (작업 22, 24)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 배정의 식별자. 부르는 쪽이 줄 수 있다 |
+| `task_id` | TEXT, `tasks(id)` 참조 | 작업. 요청은 작업으로 찾는다 |
+| `teammate` | TEXT (주체) | 팀원 |
+| `teammate_key` | TEXT | 팀원의 주체 키. 같은 팀원인지 가리는 데 쓴다 |
+| `work`, `expected` | TEXT | 할 일과 기대한 결과 |
+| `permits` | TEXT (JSON) | 넘긴 허용 항목들. `[{"permitId":"…","version":3,"basis":{"kind":"grant","id":"…"}}]`. 근거의 `kind`는 `grant`나 `approval`이고, `approval`의 `id`는 확인할 사항의 식별자다 |
+| `scope` | TEXT (JSON) | 권한 범위. 넘겨받은 정규 형태를 키를 정렬한 JSON으로 저장한다. 같은 범위인지는 이 문자열이 같은지로 가린다 |
+| `execution` | TEXT (JSON) | 실행 설정 |
+| `workspace` | TEXT | 작업 폴더 |
+| `delegation_id` | TEXT | 배정할 때 그 작업이 따르던 맡긴 범위 |
+| `delegation_content_seq` | INTEGER | 그때 그 맡긴 범위의 `content_seq` |
+| `status` | TEXT | `active`, `ended`, `stopped` |
+| `succeeds` | TEXT, 비어 있을 수 있음, 유일, `assignments(id)` 참조 | 이어받은 배정 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 만든 시각과 쓰기 순번 |
+| `stop_kind` | TEXT, 비어 있을 수 있음 | 멈추는 사유를 적었으면 `end`나 `stop`. 비어 있으면 적지 않은 것이다 |
+| `stop_reasons` | TEXT (JSON), 비어 있을 수 있음 | 사유 코드의 배열 |
+| `stop_note` | TEXT, 비어 있을 수 있음 | 덧붙인 글 |
+| `stop_add_permits` | TEXT (JSON), 비어 있을 수 있음 | 다음 배정에 더할 허용 항목들. `permits`와 같은 모양이다 |
+| `stop_requested_at`, `stop_requested_seq` | TEXT, INTEGER, 비어 있을 수 있음 | 멈추는 사유를 적은 시각과 쓰기 순번 |
+| `closed_at`, `closed_seq` | TEXT, INTEGER, 비어 있을 수 있음 | 끝내거나 중단한 시각과 쓰기 순번 |
+
+색인: `(task_id)`. 한 작업에 `active`인 줄은 하나다(부분 유일 색인). 이어 갈 수 없는 사유는 저장하지 않고 조회할 때 계산한다. `delegation_changed`는 `tasks.delegation_id`가 있는데 `delegation_id`와 다르거나, 같은데 그 맡긴 범위의 `content_seq`가 `delegation_content_seq`와 다를 때다. `tasks.delegation_id`가 비어 있으면 맡긴 범위에 대해서는 `delegation_changed`를 내지 않고 `out_of_scope`를 낸다. 보류, 멈춰야 함 같은 다른 사유는 이와 따로 모두 모은다. `assignTask`는 넘겨받은 맡긴 범위의 식별자와 내용 순번을 `tasks.delegation_id`와 그 줄의 `content_seq`에 대조하고, 다르면 거부한다.
+
+### `instructions`, `instruction_refs` (작업 22, 23)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 지시의 식별자. `agent-runtime`에 넘기는 지시의 식별자로도 쓴다 |
+| `assignment_id` | TEXT, `assignments(id)` 참조 | 배정 |
+| `kind` | TEXT | `first`(처음 지시), `answer`(질문에 대한 답), `relay`(사용자의 결정 전달), `supplement`(보완 요청), `status_check`(상황 확인) |
+| `content` | TEXT | 내용 |
+| `report_id` | TEXT, 비어 있을 수 있음, `reports(id)` 참조 | 답이면 어느 보고에 대한 답인지 |
+| `cited` | TEXT (JSON) | 인용한 근거 참조의 배열 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 적은 시각과 쓰기 순번 |
+| `undelivered` | INTEGER 0/1 | 세션에 전하지 못했다는 표시. 끝내거나 중단하는 쓰기가 적는다 |
+
+색인: `(assignment_id, created_seq)`. 한 배정에 `first`는 하나다.
+
+`instruction_refs`는 지시가 가리키는 답과 방향 변경을 한 줄씩 담는다. 컬럼은 `instruction_id`, `kind`(`answer`, `direction`), `ref_id`(확인할 사항이나 방향 변경의 식별자)이고 기본 키는 셋 모두다. 전달 지시는 한 줄, 처음 지시는 여러 줄을 가질 수 있다. 어느 배정에 전달했는지는 이 줄에서 `undelivered`가 `1`인 지시를 빼고 센다.
+
+### `reports`, `artifacts` (작업 23)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | `agent-runtime`이 붙인 식별자 |
+| `assignment_id` | TEXT, `assignments(id)` 참조 | 배정 |
+| `kind` | TEXT | `progress`, `question`, `result` |
+| `content` | TEXT | 내용 |
+| `received_at`, `received_seq` | TEXT, INTEGER | 받은 시각과 쓰기 순번. 다시 받아도 처음 것이다 |
+
+색인: `(assignment_id, received_seq)`. `artifacts`의 컬럼은 `id`, `report_id`, `position`(보고 안에서의 순서), `title`, `content`, `source`(어디서 확인했는지)다. 같은 시각에 더한 지시와 보고, 한 보고의 여러 근거는 쓰기 순번과 `position`으로 정렬해 더한 순서대로 돌려준다.
+
+### `checks`, `check_evidence` (작업 25)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 확인 내용의 식별자 |
+| `request_id` | TEXT, `requests(id)` 참조 | 요청 |
+| `task_id` | TEXT, 비어 있을 수 있음, `tasks(id)` 참조 | 작업. 비어 있으면 약속한 일에 대한 것이다 |
+| `verdict` | TEXT | `met`, `unmet` |
+| `shortfall` | TEXT, 비어 있을 수 있음 | 부족한 점 |
+| `result_report_id` | TEXT, 비어 있을 수 있음, `reports(id)` 참조 | 대상으로 삼은 결과 보고. `task_id`가 있을 때만 적는다 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 남긴 시각과 쓰기 순번 |
+
+색인: `(request_id)`, `(task_id)`. `check_evidence`는 확인 내용이 본 근거를 한 줄씩 담는다(`check_id`, `position`, `kind`는 `revision`이나 `artifact`, `ref_id`). 판정으로 세는지는 `created_seq`를 작업의 `work_seq`나 요청의 `promise_work_seq`와 비교한다.
+
+### `directions`, `direction_targets` (작업 27)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 방향 변경의 식별자 |
+| `request_id` | TEXT, `requests(id)` 참조 | 요청 |
+| `task_id` | TEXT, 비어 있을 수 있음, `tasks(id)` 참조 | 작업에 준 것이면 그 작업 |
+| `content` | TEXT | 내용 |
+| `via` | TEXT | 창구 |
+| `applies_to` | TEXT, 비어 있을 수 있음 | 밝힌 적용 범위 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 준 시각과 쓰기 순번 |
+
+`direction_targets`는 방향 변경을 준 때 대상 요청이나 작업에 있던 진행 중인 배정을 한 줄씩 적는다(`direction_id`, `assignment_id`). 그 뒤 다른 요청에서 옮겨 온 배정을 가려내려고 이력에서 다시 구하지 않고 적어 둔다. 전달할 배정은 이 줄의 배정 가운데 진행 중인 것뿐이고, 이어받은 배정으로 넘어가지 않는다. 그 배정의 작업이 다른 요청으로 옮겨져도 줄은 그대로다.
+
+### `causes` (작업 28)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `cause` | TEXT | 원인 |
+| `write_seq` | INTEGER | 남긴 쓰기 순번 |
+| `target_kind` | TEXT | `instruction`, `open_item`, `notice`, `task`, `plan` |
+| `target_id` | TEXT | 남긴 것의 식별자 |
+
+기본 키는 `(cause, write_seq, target_kind, target_id)`다. 한 원인의 가장 나중 묶음은 그 원인에서 `write_seq`가 가장 큰 줄들이다. 그 묶음에 `plan`이 없고 `open_item`이 있으며 그것이 모두 `voided_at`이 있으면 같은 원인의 쓰기를 새로 받아 더 큰 `write_seq`의 줄을 더한다. 그 밖에는 새로 쓸 때의 검사를 하지 않고 묶음을 그대로 돌려준다. 조회에서 지시와 확인할 사항의 원인은 이 테이블에서 찾는다.
+
+### `plans` (작업 29)
+
+| 컬럼 | 타입 | 내용 |
+|---|---|---|
+| `id` | TEXT, 기본 키 | 기록의 식별자 |
+| `request_id` | TEXT, `requests(id)` 참조 | 요청 |
+| `basis_seq` | INTEGER | 판단한 기준. 넘겨받은 값이 그때 요청의 기준 순번과 같을 때만 저장한다 |
+| `answers` | TEXT (JSON) | 그때 넘긴 답들. 확인할 사항 식별자의 배열 |
+| `outcome` | TEXT (JSON) | 결과. `{"tasks":["…"],"openItemId":"…"}`. 둘 다 없으면 더한 것이 없는 기록이다 |
+| `created_at`, `created_seq` | TEXT, INTEGER | 남긴 시각과 쓰기 순번 |
+
+색인: `(request_id, created_seq)`.
+
+### 합치기와 나누기에서 함께 바뀌는 것 (작업 21, 30)
+
+순번 컬럼(`tasks_seq`, `delegation_seq`, `promise_seq`, `last_finished_seq`)은 작업 21에서 컬럼을 더하면서 있던 쓰기(작업 더하기, 완료와 취소와 되돌리기, 옮기기, 합치기, 나누기, 약속한 결과 쓰기)가 모두 유지하게 한다. 컬럼을 더한 뒤에 한 쓰기가 순번을 빠뜨리지 않게 하려는 것이다. 새 테이블의 줄을 옮기는 일은 작업 30에서 더한다.
+
+- 작업을 다른 요청으로 옮기면 그 작업의 `checks`, 그 작업에 준 `directions`의 `request_id`를 바꾼다. `assignments`와 그 아래의 줄은 작업을 따라가므로 바꿀 것이 없다. `tasks.delegation_id`와 `delegated_seq`는 그대로 둔다.
+- 작업이 옮겨간 쓰기에서만 떠나는 요청과 받는 요청의 `tasks_seq`를 그 쓰기의 순번으로 바꾼다. 작업은 두고 기록 연결만 골라 나눈 쓰기에서는 원래 요청의 `tasks_seq`를 바꾸지 않고, 새 요청의 `tasks_seq`는 `created_seq`에서 시작한다. 맡긴 작업이 옮겨졌으면 두 요청의 `delegation_seq`도 바꾼다. 합치면서 다른 요청의 약속한 결과를 가져오면 `promise_seq`도 바꾼다.
+- 요청 조회의 변경 이력에는 지금 그 요청에 있는 작업의 `assignments`, `instructions`, `reports`, `checks`와 그 작업에 준 `directions`를 대상으로 한 건도 넣는다. 작업 하나만 옮겨 온 경우에도 예전 요청에서 쌓인 이력이 나오게 하려는 것이다.
+- B를 A에 합치면 요청만 가리키는 B의 `directions`와 `plans`의 `request_id`를 A로 바꾼다. B에 준 방향 변경의 `direction_targets`는 그대로여서 A에 원래 있던 배정에 전달할 것이 되지 않는다. B의 약속한 일에 대한 `checks`와 `delegations`의 줄은 `request_id`를 바꾸지 않는다. A를 조회할 때 A로 합쳐진 요청의 것을 함께 돌려주되, 약속한 일의 판정에는 `request_id`가 A인 확인 내용만 센다.
 
 ## 정해야 할 것
 
