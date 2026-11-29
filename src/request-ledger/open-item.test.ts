@@ -133,7 +133,7 @@ test("S39: 확인할 사항은 네 종류 모두 사용자만 답해 풀고, 이
   );
 });
 
-test("S39: 답이 비어 있거나 없는 확인할 사항이면 거부된다", (t) => {
+test("답이 비어 있거나 없는 확인할 사항이면 거부된다", (t) => {
   const { ledger } = openTestLedger(t);
   const { id: requestId } = ledger.createRequest(triage, { decided: { title: "환불 지연 대응" } });
   const other = ledger.createRequest(triage, { decided: { title: "다른 요청" } });
@@ -357,7 +357,7 @@ test("S24: 비서가 사용자 확인이나 답을 근거로 달면 거부된다
   ]);
 });
 
-test("S24: 아직 답하지 않았거나 없는 확인할 사항은 근거로 달 수 없다", (t) => {
+test("아직 답하지 않았거나 없는 확인할 사항은 근거로 달 수 없다", (t) => {
   const { ledger } = openTestLedger(t);
   const { id: requestId } = ledger.createRequest(triage, { decided: { title: "환불 지연 대응" } });
   const item = ledger.raiseOpenItem(triage, { requestId, kind: "question", content: "질문" });

@@ -105,7 +105,7 @@ test("S18: 사용자가 넘겨받는 쪽을 정해 넘기기로 정하기만 하
   assert.deepEqual(ledger.listRequests()[0]?.ending, request.ending);
 });
 
-test("닫기 표의 setEnding: 대상과 주체, 사유마다 표대로 받아들이거나 거부한다", (t) => {
+test("S18, S19: 닫기 표의 setEnding: 대상과 주체, 사유마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     /** 대상. 끝내기로 정하지 않은 열린 요청, 끝내기로 정한 요청, 닫힌 요청이다. */
@@ -397,7 +397,7 @@ test("S19: 철회 판본이 여럿이면 비서는 그 가운데 가장 늦은 �
   assert.equal(ledger.getRequest(requestId).ending, null);
 });
 
-test("닫기 표의 clearEnding: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
+test("S18, S19: 닫기 표의 clearEnding: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     /** 대상을 만들고, 가리킬 결정의 식별자를 돌려준다. */
@@ -1287,7 +1287,7 @@ test("없는 요청과 틀린 인자로는 끝내기로 정하거나 거둘 수 
   assert.equal(ledger.getRequest(requestId).ending, null);
 });
 
-test("S18: 거두거나 닫을 때 지운 사유의 이전 값에 정한 쓰기 순번이 남는다. 답하면서 정한 결정은 그 변경 건의 순번이 아니라 쓰기 순번이다", (t) => {
+test("거두거나 닫을 때 지운 사유의 이전 값에 정한 쓰기 순번이 남는다. 답하면서 정한 결정은 그 변경 건의 순번이 아니라 쓰기 순번이다", (t) => {
   const { ledger, row } = openFileLedger(t);
   const create = () =>
     ledger.createRequest(triage, { decided: { title: "환불 지연 대응", requester: jiwon } }).id;

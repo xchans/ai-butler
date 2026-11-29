@@ -662,7 +662,7 @@ test("S17, S37: 보고 근거는 작업의 완료와 약속한 일의 확인에�
   }
 });
 
-test("S37: 사용자는 확인 내용 없이도 보고 근거를 달아 작업을 완료하거나 약속한 일의 확인을 채울 수 있다", (t) => {
+test("사용자는 확인 내용 없이도 보고 근거를 달아 작업을 완료하거나 약속한 일의 확인을 채울 수 있다", (t) => {
   const { ledger, requestId, taskId, report } = setup(t);
   const { artifact } = report();
   ledger.completeTask(user, { taskId, evidence: [artifact] });
@@ -680,7 +680,7 @@ test("S37: 사용자는 확인 내용 없이도 보고 근거를 달아 작업�
   );
 });
 
-test("S20, S37: 사용자가 작업의 상태를 바로잡은 뒤에는 그 전에 받은 보고의 근거로 완료로 쓸 수 없고, 같은 id로 다시 받아도 그 전에 받은 보고로 보며, 그 뒤에 받은 보고의 근거로는 쓸 수 있다", (t) => {
+test("S37: 사용자가 작업의 상태를 바로잡은 뒤에는 그 전에 받은 보고의 근거로 완료로 쓸 수 없고, 같은 id로 다시 받아도 그 전에 받은 보고로 보며, 그 뒤에 받은 보고의 근거로는 쓸 수 있다", (t) => {
   const { ledger, clock, assignmentId, requestId, taskId, report } = setup(t);
   const early = report({ at: "09:30" });
   clock.set("09:40");
@@ -800,7 +800,7 @@ test("작업을 다른 요청으로 옮기면 그 작업에 대한 확인 내용
   assert.equal(taskOf(ledger, elsewhere, taskId).status, "done");
 });
 
-test("S20, S37: 사용자가 뒤집은 완료에 달았던 보고 근거는 받은 시각이 정정보다 뒤로 적혀 있어도 다시 완료하는 새 근거로 세지 않는다", (t) => {
+test("S37: 사용자가 뒤집은 완료에 달았던 보고 근거는 받은 시각이 정정보다 뒤로 적혀 있어도 다시 완료하는 새 근거로 세지 않는다", (t) => {
   const { ledger, clock, revisionAt, requestId, taskId, report } = setup(t);
   // 보고를 11시에 받아 완료하고, 시계가 뒤로 가 10시에 사용자가 완료를 되돌린다.
   const { artifact } = report({ at: "11:00" });
@@ -821,7 +821,7 @@ test("S20, S37: 사용자가 뒤집은 완료에 달았던 보고 근거는 받�
   assert.equal(taskOf(ledger, requestId, taskId).status, "done");
 });
 
-test("S20, S37: 뒤집힌 보고 근거와 식별자 철자가 겹치는 다른 종류의 새 판본은 새 근거로 센다. 뒤집힌 보고 근거 자체는 계속 세지 않는다", (t) => {
+test("S37: 뒤집힌 보고 근거와 식별자 철자가 겹치는 다른 종류의 새 판본은 새 근거로 센다. 뒤집힌 보고 근거 자체는 계속 세지 않는다", (t) => {
   // 식별자를 정해 주는 원장. 보고 근거의 식별자는 x, 판본의 식별자는 artifact:x다.
   const clock = testClock("09:00");
   const forced: string[] = [];
@@ -938,5 +938,55 @@ test("작업과 함께 옮긴 확인 내용의 식별자는 연결이나 확인�
       .changesSince(0)
       .filter((change) => change.writeSeq === seq && change.target.kind === "check"),
     [],
+  );
+});
+
+// 작업 31에서 대응표를 만들며 더했다. S37의 마지막 문장을 사용자가 사유를 거둔 뒤의 흐름으로 확인하는 테스트가 없었다.
+test("S37: 사용자가 철회의 사유를 거둔 뒤 예전 철회 판본에 그 뒤에 받은 보고의 근거를 함께 달아 다시 철회로 정하려 하면 거부된다", (t) => {
+  const { ledger, clock, revisionAt, requestId, report } = setup(t);
+  clock.set("10:00");
+  const withdrawal = revisionAt("09:30");
+  const first = ledger.setEnding(verifier, {
+    requestId,
+    endingReason: "withdrawn",
+    evidence: [withdrawal],
+  });
+  clock.set("10:30");
+  ledger.clearEnding(user, { requestId, endingId: first.id, reason: "철회한 것이 아니다" });
+  // 거둔 뒤에 받은 결과 보고다. 받은 시각은 거둔 시각보다 뒤다.
+  const { reportId, artifact } = report({ at: "11:00" });
+  ledger.recordCheck(verifier, { requestId, verdict: "met", evidence: [artifact] });
+  assert.equal(
+    ledger
+      .getRequest(requestId)
+      .assignments.flatMap((assignment) => assignment.reports)
+      .find((one) => one.id === reportId)?.receivedAt,
+    stored("11:00"),
+  );
+  const count = ledger.changesSince(0).length;
+
+  assert.throws(
+    () =>
+      ledger.setEnding(verifier, {
+        requestId,
+        endingReason: "withdrawn",
+        evidence: [withdrawal, artifact],
+      }),
+    rejectsWith("evidence_not_allowed"),
+  );
+  const view = ledger.getRequest(requestId);
+  assert.deepEqual([view.ending, view.state], [null, "open"]);
+  assert.equal(ledger.changesSince(0).length, count);
+
+  // 거둔 시각보다 원본 시각이 뒤인 철회 판본이면 다시 정할 수 있다.
+  clock.set("11:30");
+  const second = ledger.setEnding(verifier, {
+    requestId,
+    endingReason: "withdrawn",
+    evidence: [revisionAt("11:20")],
+  });
+  assert.deepEqual(
+    [ledger.getRequest(requestId).ending?.id, ledger.getRequest(requestId).ending?.reason],
+    [second.id, "withdrawn"],
   );
 });

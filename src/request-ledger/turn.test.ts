@@ -569,7 +569,7 @@ test("차례와 처리 순서를 쓰면서 단 근거는 변경 이력에 남고
   assert.equal(ledger.changesSince(0).length, before);
 });
 
-test("S11: 완료한 작업과 취소한 작업에는 차례를 정할 수 없고, 되돌린 뒤에도 차례가 살아나지 않는다", (t) => {
+test("완료한 작업과 취소한 작업에는 차례를 정할 수 없고, 되돌린 뒤에도 차례가 살아나지 않는다", (t) => {
   type Finish = (ledger: Ledger, taskId: string) => void;
   const finishes: Record<string, Finish> = {
     "사용자가 완료한 작업": (ledger, taskId) => ledger.completeTask(user, { taskId }),
@@ -661,7 +661,7 @@ test("사용자가 정한 차례는 작업의 turn과 turn_set_at에 저장되�
   assert.deepEqual(saved(), { turn: null, turn_set_at: null, status: "done", assignee: null });
 });
 
-test("S3, S16, S27: 처리 순서는 사용자가 정하고 지우며, 같은 순서를 다시 쓰면 변경 이력이 남지 않는다", (t) => {
+test("S27: 처리 순서는 사용자가 정하고 지우며, 같은 순서를 다시 쓰면 변경 이력이 남지 않는다", (t) => {
   const { ledger, clock, requestId } = setup(t);
   assert.equal(ledger.getRequest(requestId).order, null);
 

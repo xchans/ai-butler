@@ -644,7 +644,7 @@ test("unlinkRecord: 끊은 연결의 내용이 변경 이력의 이전 값에 �
   );
 });
 
-test("S22: 닫혔거나 끝내기로 정한 요청에도 기록을 연결하고 옮기고 끊을 수 있다", (t) => {
+test("닫혔거나 끝내기로 정한 요청에도 기록을 연결하고 옮기고 끊을 수 있다", (t) => {
   const { ledger, a, b, record } = setup(t);
   const slack = record("msg-1");
   const jira = record("msg-2");

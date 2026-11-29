@@ -108,76 +108,7 @@ test(".gitignore가 node_modules와 로컬 데이터 파일을 제외한다", ()
   assert.equal(tracked.stdout.trim(), "", "소스 파일은 제외하지 않는다");
 });
 
-test("공개 계약: index.ts는 openLedger와 LedgerError만 값으로 내보낸다", () => {
-  assert.deepEqual(Object.keys(ledgerModule).sort(), ["LedgerError", "openLedger"]);
-  assert.equal(typeof ledgerModule.openLedger, "function");
-  assert.ok(new ledgerModule.LedgerError("ledger_closed", "확인용") instanceof Error);
-});
-
-test("공개 계약: 나머지 함수는 openLedger가 돌려준 원장 객체의 메서드다", (t) => {
-  const ledger = ledgerModule.openLedger({ path: ":memory:" });
-  t.after(() => ledger.close());
-
-  // 스펙의 공개 계약 표에 있는 이름만 둔다. 작업이 함수를 더하면 이 목록에도 더한다.
-  assert.deepEqual(Object.keys(ledger).sort(), [
-    "addDirection",
-    "addInstruction",
-    "addNotice",
-    "addReport",
-    "addRevision",
-    "addTask",
-    "assignTask",
-    "attachMaterial",
-    "cancelTask",
-    "changesSince",
-    "clearDelegation",
-    "clearEnding",
-    "clearTurn",
-    "close",
-    "closeRequest",
-    "completeTask",
-    "confirmClosure",
-    "createRequest",
-    "endAssignment",
-    "getRequest",
-    "linkRecord",
-    "listAssignments",
-    "listDeliverables",
-    "listNotices",
-    "listRequests",
-    "markNoticeDelivered",
-    "markNoticeSeen",
-    "mergeRequests",
-    "moveRecord",
-    "moveTask",
-    "placeHold",
-    "raiseOpenItem",
-    "recordCheck",
-    "recordPlan",
-    "releaseHold",
-    "reopenRequest",
-    "replaceMaterial",
-    "requestStop",
-    "resolveOpenItem",
-    "setContinue",
-    "setDelegation",
-    "setEnding",
-    "setOrder",
-    "setPriority",
-    "setProgress",
-    "setTurn",
-    "splitRequest",
-    "stopAssignment",
-    "unlinkRecord",
-    "updateRequest",
-    "updateTask",
-    "voidOpenItem",
-  ]);
-  for (const method of Object.values(ledger)) {
-    assert.equal(typeof method, "function");
-  }
-});
-
+// 공개 계약의 내보내는 값과 원장 객체의 메서드 이름은 작업 31에서 exports.test.ts로 옮겨, 스펙 표와 대조한다.
 test("공개 계약: 한 프로세스에서 원장을 여럿 열 수 있고 하나를 닫아도 다른 것은 열려 있다", (t) => {
   const first = ledgerModule.openLedger({ path: ":memory:", newId: () => "req-first" });
   const second = ledgerModule.openLedger({ path: ":memory:", newId: () => "req-second" });

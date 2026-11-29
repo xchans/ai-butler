@@ -492,6 +492,12 @@ test("S47: 거둔 맡긴 범위는 거뒀다는 표시와 함께 조회되고, �
   const leaves = ledger.addTask(triage, { requestId: a.id, work: "옮겨 갈 작업" });
   const { id } = ledger.setDelegation(user, { requestId: a.id, content: "A 전체", whole: true });
   ledger.moveTask(user, { taskId: leaves.id, toRequestId: b.id });
+  const moved = lastWriteSeq(ledger);
+  const basisSeqs = () => [
+    ledger.getRequest(a.id).planBasisSeq,
+    ledger.getRequest(b.id).planBasisSeq,
+  ];
+  assert.deepEqual(basisSeqs(), [moved, moved]);
   // 한 맡긴 범위를 따르는 작업이 다른 요청으로 옮겨 가 있으면 그 범위의 내용을 바꿀 때 두 요청이 모두 바뀐다.
   ledger.setDelegation(user, { delegationId: id, content: "A 전체, 수정까지" });
   const changed = lastWriteSeq(ledger);
@@ -499,6 +505,8 @@ test("S47: 거둔 맡긴 범위는 거뒀다는 표시와 함께 조회되고, �
     [ledger.getRequest(a.id).delegationSeq, ledger.getRequest(b.id).delegationSeq],
     [changed, changed],
   );
+  // 다음 작업 판단의 기준도 두 요청 모두 그 쓰기의 순번으로 바뀐다(1회차 리뷰에서 더한 단언).
+  assert.deepEqual(basisSeqs(), [changed, changed]);
   clock.set("11:00");
   ledger.clearDelegation(user, { delegationId: id });
   const cleared = lastWriteSeq(ledger);
@@ -594,6 +602,8 @@ test("S47: 요청 조회에 작업, 맡긴 범위, 약속한 결과가 바뀐 �
   assert.equal(ledger.getRequest(empty.id).delegationSeq, lastWriteSeq(ledger));
   ledger.setDelegation(user, { delegationId: id, content: "알아서, 보고만" });
   assert.equal(ledger.getRequest(empty.id).delegationSeq, lastWriteSeq(ledger));
+  // 다음 작업 판단의 기준도 그 쓰기의 순번으로 바뀐다(1회차 리뷰에서 더한 단언).
+  assert.equal(ledger.getRequest(empty.id).planBasisSeq, lastWriteSeq(ledger));
 });
 
 test("S47: 작업이 실제로 옮겨 간 옮기기·합치기·나누기에서만 두 요청의 작업이 바뀐 순번이 바뀌고, 기록 연결만 나누면 원래 요청은 그대로다", (t) => {
@@ -730,7 +740,7 @@ test("S47: 스키마 버전 10의 파일을 올리면 순번들이 변경 이력
   );
 });
 
-test("S34: 다른 요청에 합쳐진 요청의 맡긴 범위는 내용을 바꾸거나 거두고 이미 따르는 작업 안에서 고른 작업을 줄일 수 있지만, 전체로 바꾸거나 따르지 않던 작업을 새로 고를 수는 없다", (t) => {
+test("S43: 다른 요청에 합쳐진 요청의 맡긴 범위는 내용을 바꾸거나 거두고 이미 따르는 작업 안에서 고른 작업을 줄일 수 있지만, 전체로 바꾸거나 따르지 않던 작업을 새로 고를 수는 없다", (t) => {
   const { ledger } = openTestLedger(t);
   const a = ledger.createRequest(triage, { decided: { title: "합친 요청" } });
   const own = ledger.addTask(triage, { requestId: a.id, work: "A의 작업" });
@@ -784,7 +794,7 @@ test("S34: 다른 요청에 합쳐진 요청의 맡긴 범위는 내용을 바�
   assert.deepEqual(following(), []);
 });
 
-test("S34: 요청 전체를 맡긴 채 합쳐진 요청의 맡긴 범위는 이미 따르는 작업 안에서 고른 작업만으로 바꿀 수 있다", (t) => {
+test("S43: 요청 전체를 맡긴 채 합쳐진 요청의 맡긴 범위는 이미 따르는 작업 안에서 고른 작업만으로 바꿀 수 있다", (t) => {
   const { ledger } = openTestLedger(t);
   const a = ledger.createRequest(triage, { decided: { title: "합친 요청" } });
   const own = ledger.addTask(triage, { requestId: a.id, work: "A의 작업" });

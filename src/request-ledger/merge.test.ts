@@ -801,6 +801,29 @@ test("S6: 사용자가 합치면 합친 요청은 사용자가 합친 요청이 
       view.links.map((link) => link.userSet),
       [false, byUser, byUser],
     );
+    // 2회차 리뷰에서 더했다. 표시만이 아니라 보호 동작도 확인한다. 사용자가 합친 요청에서는 비서가 옮겨 온 작업을
+    // 옮겨 내거나 그 요청을 나눌 수 없고, 아무것도 바뀌지 않는다. 비서가 합친 요청에서는 둘 다 된다.
+    const other = ledger.createRequest(triage, { decided: { title: "다른 요청" } }).id;
+    const moveOut = () => ledger.moveTask(triage, { taskId: bTask, toRequestId: other });
+    const splitOff = () =>
+      ledger.splitRequest(triage, {
+        requestId: a,
+        taskIds: [aTask],
+        decided: { title: "나눈 요청" },
+      });
+    if (byUser) {
+      const before = { view: ledger.getRequest(a), changes: ledger.changesSince(0) };
+      assert.throws(moveOut, rejectsWith("user_placed_protected"));
+      assert.throws(splitOff, rejectsWith("user_merged_protected"));
+      assert.deepEqual({ view: ledger.getRequest(a), changes: ledger.changesSince(0) }, before);
+    } else {
+      moveOut();
+      splitOff();
+      assert.deepEqual(
+        ledger.getRequest(a).tasks.map((task) => task.id),
+        [],
+      );
+    }
   }
 });
 

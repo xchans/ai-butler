@@ -820,7 +820,7 @@ test("S22: 나누기가 중간에 실패하면 아무것도 옮겨지지 않는�
   assert.equal(ledger.listRequests().length, 3);
 });
 
-test("S6: 나누면서 따로 고를 수 있는 연결은 요청만 가리키는 연결뿐이다. 작업을 가리키는 연결은 그 작업을 함께 골라도 거부되고, 작업을 따라가면 표시가 바뀌지 않는다", (t) => {
+test("S22: 나누면서 따로 고를 수 있는 연결은 요청만 가리키는 연결뿐이다. 작업을 가리키는 연결은 그 작업을 함께 골라도 거부되고, 작업을 따라가면 표시가 바뀌지 않는다", (t) => {
   // 사용자가 비서의 연결을 고르는 경우와, 비서가 사용자의 연결을 고르는 경우.
   for (const actor of [user, triage]) {
     const { ledger, a, task, record } = setup(t);
@@ -1356,7 +1356,7 @@ test("S6: 사용자가 나누면서 고른 연결은 사용자가 정한 연결�
   ]);
 });
 
-test("S23: 사용자가 끊은 연결이라는 표시는 나눠도 따라간다. 비서는 A에서 끊은 기록을 새 요청에도 연결할 수 없다", (t) => {
+test("사용자가 끊은 연결이라는 표시는 나눠도 따라간다. 비서는 A에서 끊은 기록을 새 요청에도 연결할 수 없다", (t) => {
   const { ledger, a, task, record } = setup(t);
   const go = task(a, "고객에게 회신");
   const severed = record("VOC-1");
@@ -1475,7 +1475,7 @@ test("S32: 사용자가 제목을 고친 뒤 다른 요청에서 작업이 옮�
   );
 });
 
-test("S22: 나누면서 새 요청의 값에 단 근거는 그 값에 반영된 근거가 되고, 새 요청의 변경 이력에 남는다", (t) => {
+test("나누면서 새 요청의 값에 단 근거는 그 값에 반영된 근거가 되고, 새 요청의 변경 이력에 남는다", (t) => {
   const { ledger, a, task, revision } = setup(t);
   const go = task(a, "고객에게 회신");
   const basis = revision("09:30");
@@ -1552,7 +1552,7 @@ test("S22: 요청의 차례와 상태는 나눈 뒤 두 요청에서 따로 계�
   assert.equal(ledger.getRequest(a).nextTaskUndecided, true);
 });
 
-test("S23: R을 두 역할로 연결하고 하나를 끊은 뒤 나누면, 남은 연결을 사용자가 직접 골랐을 때는 새 요청에 따라온 표시가 지워지고 작업만 따라갔을 때는 양쪽에 남는다", (t) => {
+test("R을 두 역할로 연결하고 하나를 끊은 뒤 나누면, 남은 연결을 사용자가 직접 골랐을 때는 새 요청에 따라온 표시가 지워지고 작업만 따라갔을 때는 양쪽에 남는다", (t) => {
   for (const chosenDirectly of [true, false]) {
     const what = chosenDirectly ? "남은 요청 연결을 직접 고름" : "남은 연결이 작업을 따라감";
     const { ledger, a, task, record } = setup(t);
@@ -1995,7 +1995,7 @@ test("S6: 마지막 남은 연결은 요청의 연결과 작업의 연결을 통
   }
 });
 
-test("S6: 사용자가 나누지도 합치지도 않은 요청에서는 비서가 자기가 만든 마지막 연결을 끊을 수 있고, 답하면서 연결 둘을 차례로 끊어 마지막 것까지 없애는 것은 사용자의 쓰기여서 받는다", (t) => {
+test("사용자가 나누지도 합치지도 않은 요청에서는 비서가 자기가 만든 마지막 연결을 끊을 수 있고, 답하면서 연결 둘을 차례로 끊어 마지막 것까지 없애는 것은 사용자의 쓰기여서 받는다", (t) => {
   const { ledger, a, task, record } = setup(t);
   const slack = record("VOC-1");
   const wrong = ledger.linkRecord(triage, { recordId: slack, requestId: a, role: "intake" });
@@ -2025,7 +2025,7 @@ test("S6: 사용자가 나누지도 합치지도 않은 요청에서는 비서�
   assert.deepEqual(ledger.getRequest(a).severedRecordIds, [slack]);
 });
 
-test("S23: 한 답에서 같은 기록의 끊었다는 표시가 여러 번 바뀌면 쓰기 전과 뒤를 비교해 실제로 달라진 것만 한 번 남는다. 변경 이력을 순번대로 적용하면 지금의 표시가 나온다", (t) => {
+test("한 답에서 같은 기록의 끊었다는 표시가 여러 번 바뀌면 쓰기 전과 뒤를 비교해 실제로 달라진 것만 한 번 남는다. 변경 이력을 순번대로 적용하면 지금의 표시가 나온다", (t) => {
   type Step =
     | readonly ["unlink", "intake" | "progress"]
     | readonly ["link", "delivery" | "completion_evidence"]

@@ -250,7 +250,7 @@ function writeOldFile(
 
 const whitespace = /\s+/g;
 
-test("S29: 마이그레이션 1과 2는 내보낸 그대로다", () => {
+test("마이그레이션 1과 2는 내보낸 그대로다", () => {
   // 예전 파일을 만드는 데 쓰는 고정한 스키마가 실제로 내보냈던 것과 같은지 본다.
   const shipped = MIGRATIONS.slice(0, 2)
     .map((migration) => migration.sql)

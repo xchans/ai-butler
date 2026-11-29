@@ -109,6 +109,60 @@ test("S45: 같은 원인으로 addInstruction을 두 번 부르면 지시는 하
   );
 });
 
+// 1회차 리뷰에서 더했다. 앞 테스트는 중단만 다뤄서, 끝낸 배정에서만 다시 부르기를 거부하는 구현을 잡지 못했다.
+test("S45: 지시를 남긴 배정을 끝낸 뒤에도 중단한 뒤에도 같은 원인으로 다시 부르면 있던 지시가 새로 만든 것이 아니라는 표시와 함께 돌아온다", (t) => {
+  for (const how of ["endAssignment", "stopAssignment"] as const) {
+    const { ledger, requestId, assignmentId } = setup(t);
+    const first = ledger.addInstruction(coordination, {
+      assignmentId,
+      kind: "status_check",
+      content: "어디까지 했나요?",
+      cause: "check:9:30",
+    });
+    assert.equal(first.created, true, how);
+    ledger.requestStop(coordination, {
+      assignmentId,
+      kind: how === "endAssignment" ? "end" : "stop",
+      reasons: ["scope_change"],
+    });
+    ledger[how](coordination, { assignmentId });
+    assert.equal(
+      ledger.listAssignments({ assignmentId })[0]?.status,
+      how === "endAssignment" ? "ended" : "stopped",
+      how,
+    );
+    const before = counts(ledger, requestId);
+    assert.deepEqual(
+      ledger.addInstruction(coordination, {
+        assignmentId,
+        kind: "supplement",
+        content: "다른 내용",
+        cause: "check:9:30",
+      }),
+      { ...first, created: false },
+      how,
+    );
+    assert.deepEqual(counts(ledger, requestId), before, how);
+  }
+});
+
+// 1회차 리뷰에서 더했다. 원인을 받는 네 함수 가운데 recordPlan이 아래 테스트에서 빠져 있었다.
+test("S45: 원인을 적지 않은 recordPlan은 같은 기준과 답, 빈 결과로 다시 불러도 부를 때마다 새 기록을 만든다", (t) => {
+  const { ledger, requestId } = setup(t);
+  const basisSeq = ledger.getRequest(requestId).planBasisSeq;
+  const one = ledger.recordPlan(coordination, { requestId, basisSeq, answers: [] });
+  const two = ledger.recordPlan(coordination, { requestId, basisSeq, answers: [] });
+  assert.notEqual(one.id, two.id);
+  assert.deepEqual([one.created, two.created], [true, true]);
+  assert.deepEqual(
+    ledger.getRequest(requestId).plans.map((plan) => [plan.id, plan.basisSeq, plan.outcome]),
+    [
+      [one.id, basisSeq, { tasks: [], openItemId: null }],
+      [two.id, basisSeq, { tasks: [], openItemId: null }],
+    ],
+  );
+});
+
 test("S45: 원인을 적지 않은 쓰기는 부를 때마다 새로 만든다", (t) => {
   const { ledger, requestId, assignmentId } = setup(t);
   const calls: [string, () => { id: string; created: boolean }][] = [

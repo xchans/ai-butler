@@ -410,7 +410,7 @@ test("S36: 지시에 인용한 판본과 보고 근거가 조회되고, 없는 �
   );
 });
 
-test("S36, S42: 이어 갈 수 없는 사유가 있는 배정에는 지시를 더할 수 없고 사유가 함께 밝혀지며, 사유가 없어지면 다시 더할 수 있다", (t) => {
+test("S42: 이어 갈 수 없는 사유가 있는 배정에는 지시를 더할 수 없고 사유가 함께 밝혀지며, 사유가 없어지면 다시 더할 수 있다", (t) => {
   const { ledger, requestId, taskId, assignmentId } = setup(t);
   // 7단계: 전달 지시는 그 배정에 전달할 것을 가리킨다.
   const delivers = givenDirection(ledger, requestId, taskId);

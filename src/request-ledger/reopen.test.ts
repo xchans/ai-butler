@@ -72,7 +72,7 @@ function closingState(ledger: Ledger, requestId: string): unknown {
   };
 }
 
-test("닫기 표의 reopenRequest: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
+test("S20: 닫기 표의 reopenRequest: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     options?: SetupOptions;
@@ -657,7 +657,7 @@ test("S19: 사용자가 거둔 사유에 달았던 근거는 원본 시각이 �
   assert.equal(ledger.getRequest(requestId).ending?.reason, "withdrawn");
 });
 
-test("S19, S20: 사용자가 되돌린 뒤의 검사는 비서가 결정을 세우는 쓰기에만 한다. 사용자가 정한 결정을 마무리할 때와 사용자의 쓰기에는 하지 않는다", (t) => {
+test("S20: 사용자가 되돌린 뒤의 검사는 비서가 결정을 세우는 쓰기에만 한다. 사용자가 정한 결정을 마무리할 때와 사용자의 쓰기에는 하지 않는다", (t) => {
   const kit = setup(t);
   const { ledger, clock, requestId, revisionAt } = kit;
   clock.set("10:00");

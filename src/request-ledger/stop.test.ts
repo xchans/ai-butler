@@ -5,6 +5,7 @@ import type { Ledger, LedgerErrorCode, RequestStopInput } from "./index.ts";
 import {
   assignmentDetail,
   assignmentFor,
+  builder,
   coordination,
   givenDirection,
   lastWriteSeq,
@@ -429,19 +430,34 @@ test("S35, S36: 끝내거나 중단한 배정을 이어받는 배정이 만들�
   });
   ledger.requestStop(coordination, { assignmentId, kind: "stop", reasons: ["session_failed"] });
   ledger.stopAssignment(coordination, { assignmentId });
+  // 중단한 배정 자체도 식별자로 다시 조회하면 그 팀원과 받은 범위가 그대로 나온다.
+  const stopped = assignmentOf(ledger, assignmentId);
+  assert.deepEqual(
+    [stopped.status, stopped.teammate, stopped.scope],
+    ["stopped", builder, { paths: ["/srv/billing"], tools: ["sql"] }],
+  );
 
   const second = ledger.assignTask(
     coordination,
-    assignmentFor(ledger, requestId, taskId, { succeeds: assignmentId, teammate: tester }),
+    assignmentFor(ledger, requestId, taskId, {
+      succeeds: assignmentId,
+      teammate: tester,
+      scope: { paths: ["/srv/billing/2026-03"], tools: ["sql", "read-only"] },
+    }),
   );
   const secondView = assignmentOf(ledger, second.id);
+  // 이어받은 배정의 범위와 앞 배정에 그때 넘긴 범위를 서로 다르게 주어, 어느 쪽에서 읽었는지 가른다.
+  assert.deepEqual(secondView.scope, {
+    paths: ["/srv/billing/2026-03"],
+    tools: ["sql", "read-only"],
+  });
   assert.deepEqual(
     [secondView.succeeds, secondView.succeeded],
     [
       assignmentId,
       {
         id: assignmentId,
-        teammate: assignmentOf(ledger, assignmentId).teammate,
+        teammate: builder,
         scope: { paths: ["/srv/billing"], tools: ["sql"] },
       },
     ],
@@ -469,7 +485,31 @@ test("S35, S36: 끝내거나 중단한 배정을 이어받는 배정이 만들�
   );
   const third = ledger.assignTask(
     coordination,
-    assignmentFor(ledger, requestId, taskId, { succeeds: second.id }),
+    assignmentFor(ledger, requestId, taskId, {
+      succeeds: second.id,
+      scope: { tools: ["read-only"] },
+    }),
+  );
+  // 끝낸 배정을 이어받아도 중단한 배정을 이어받을 때처럼 이전 배정과 그 팀원, 그때 넘긴 권한 범위가 나온다.
+  // 셋째 배정의 범위는 셋째가 받은 것이고, 앞선 배정의 범위는 둘째가 받은 것이다.
+  // 끝낸 배정 자체도 식별자로 다시 조회하면 그 팀원과 받은 범위가 그대로 나온다.
+  const ended = assignmentOf(ledger, second.id);
+  assert.deepEqual(
+    [ended.status, ended.teammate, ended.scope],
+    ["ended", tester, { paths: ["/srv/billing/2026-03"], tools: ["sql", "read-only"] }],
+  );
+  const thirdView = assignmentOf(ledger, third.id);
+  assert.deepEqual(thirdView.scope, { tools: ["read-only"] });
+  assert.deepEqual(
+    [thirdView.succeeds, thirdView.succeeded],
+    [
+      second.id,
+      {
+        id: second.id,
+        teammate: tester,
+        scope: { paths: ["/srv/billing/2026-03"], tools: ["sql", "read-only"] },
+      },
+    ],
   );
 
   const answers: [string, string, LedgerErrorCode | null][] = [
@@ -508,4 +548,63 @@ test("S35, S36: 끝내거나 중단한 배정을 이어받는 배정이 만들�
       [third.id, "active"],
     ],
   );
+});
+
+// 작업 31에서 대응표를 만들며 더했다. S44의 두 문장을 그 상황 그대로 확인하는 테스트가 없었다.
+test("S44: 보류와 범위 밖이 함께인 배정의 이어 갈 수 없는 사유 둘을 모두 멈추는 사유로 적고 중단할 수 있다", (t) => {
+  const { ledger, requestId, taskId, assignmentId } = setup(t);
+  ledger.placeHold(user, { requestId, taskId });
+  // 사용자가 담당을 바로잡아 그 작업이 맡긴 작업에서 빠진다.
+  ledger.updateTask(user, { taskId, assignee: minsu });
+  assert.deepEqual(assignmentOf(ledger, assignmentId).unresumable, ["out_of_scope", "on_hold"]);
+
+  const stopped = ledger.requestStop(coordination, {
+    assignmentId,
+    kind: "stop",
+    reasons: ["on_hold", "out_of_scope"],
+  });
+  assert.deepEqual(stopped.reasons, ["on_hold", "out_of_scope"]);
+  ledger.stopAssignment(coordination, { assignmentId });
+  const view = assignmentOf(ledger, assignmentId);
+  assert.deepEqual(
+    [view.status, view.stopRequest?.kind, view.stopRequest?.reasons],
+    ["stopped", "stop", ["on_hold", "out_of_scope"]],
+  );
+});
+
+test("S44: 이미 중단한 배정에 stopAssignment를 다시 부르면 거부되고 전하지 못한 지시의 표시는 그대로다", (t) => {
+  const { ledger, assignmentId, instructionId } = setup(t);
+  const { id: checkId } = ledger.addInstruction(coordination, {
+    assignmentId,
+    kind: "status_check",
+    content: "어디까지 됐나요?",
+  });
+  ledger.requestStop(coordination, { assignmentId, kind: "stop", reasons: ["session_failed"] });
+  ledger.stopAssignment(coordination, { assignmentId, undelivered: [checkId] });
+  const flags = () =>
+    assignmentOf(ledger, assignmentId).instructions.map((one) => [one.id, one.undelivered]);
+  assert.deepEqual(flags(), [
+    [instructionId, false],
+    [checkId, true],
+  ]);
+  const count = ledger.changesSince(0).length;
+
+  // 다른 지시를 전하지 못했다고 적어도, 아무것도 적지 않아도 거부된다.
+  for (const undelivered of [[instructionId], [], undefined]) {
+    assert.throws(
+      () =>
+        ledger.stopAssignment(coordination, {
+          assignmentId,
+          ...(undelivered === undefined ? {} : { undelivered }),
+        }),
+      rejectsWith("assignment_not_active"),
+      JSON.stringify(undelivered),
+    );
+  }
+  assert.deepEqual(flags(), [
+    [instructionId, false],
+    [checkId, true],
+  ]);
+  assert.equal(assignmentOf(ledger, assignmentId).status, "stopped");
+  assert.equal(ledger.changesSince(0).length, count);
 });

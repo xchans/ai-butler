@@ -645,7 +645,7 @@ test("S42: 이어 갈 수 없는 배정과 닫힌 요청의 배정에는 전달�
   );
 });
 
-test("S40, S42: 전달 지시의 인자 규칙. 무엇을 전달하는지 꼭 적고, 다른 지시에는 적지 않으며, 없는 것이나 답하지 않은 것을 가리키면 거부된다", (t) => {
+test("전달 지시의 인자 규칙. 무엇을 전달하는지 꼭 적고, 다른 지시에는 적지 않으며, 없는 것이나 답하지 않은 것을 가리키면 거부된다", (t) => {
   const { ledger, requestId, taskA, assignmentA } = setup(t);
   const { id: unanswered } = ledger.raiseOpenItem(coordination, {
     requestId,
@@ -802,7 +802,7 @@ test("S33, S46: 처음 지시는 그 작업과 그 팀원을 대상으로 한 �
   assert.deepEqual(created.deliverables, { answers: [], directions: [] });
 });
 
-test("S33, S46: 처음 지시가 가리키는 승인은 허용 항목에 근거로 적은 승인과 같아야 하고, 근거로 적는 승인은 그 작업과 그 팀원을 대상으로 한 승인이며 그 대상 허용 항목 가운데 식별자와 판본이 같은 것이 있어야 한다", (t) => {
+test("S33: 처음 지시가 가리키는 승인은 허용 항목에 근거로 적은 승인과 같아야 하고, 근거로 적는 승인은 그 작업과 그 팀원을 대상으로 한 승인이며 그 대상 허용 항목 가운데 식별자와 판본이 같은 것이 있어야 한다", (t) => {
   const { ledger, requestId, taskA, taskB, assignmentA } = setup(t);
   stop(ledger, assignmentA);
   const refund = { permitId: "permit-refund", version: 1 };

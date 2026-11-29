@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { type Ledger, openLedger } from "./index.ts";
 import {
   at,
+  conversationRevision,
   csTeam,
   jiwon,
   me,
@@ -664,7 +665,7 @@ test("S13: 작업이 자기 자신을 기다리거나 선후 관계를 따라가
   assert.deepEqual(taskOf(ledger, requestId, c.id).dependsOn, [b.id]);
 });
 
-test("S13: 먼저 끝나야 하는 작업은 같은 요청 안에서만 정한다", (t) => {
+test("먼저 끝나야 하는 작업은 같은 요청 안에서만 정한다", (t) => {
   const { ledger, requestId } = setup(t);
   const other = ledger.createRequest(triage, { decided: { title: "다른 요청" } });
   const elsewhere = ledger.addTask(triage, { requestId: other.id, work: "다른 요청의 작업" });
@@ -761,7 +762,7 @@ test("할 일과 담당을 바꾸면 바뀐 항목만 변경 이력에 남고, �
   );
 });
 
-test("S13: 선후 관계는 식별자를 하나씩 비교한다. 식별자에 줄바꿈이 있어도 다른 관계로 바뀐다", (t) => {
+test("선후 관계는 식별자를 하나씩 비교한다. 식별자에 줄바꿈이 있어도 다른 관계로 바뀐다", (t) => {
   // 식별자는 원장을 열 때 받은 newId가 만든다. 문자에 제한이 없다.
   const ids = ["request", "a", "b", "a\nb", "target"];
   const ledger = openLedger({ path: ":memory:", newId: () => ids.shift() ?? "" });
@@ -844,4 +845,130 @@ test("할 일이 바뀐 쓰기 순번은 더할 때와 할 일을 바꿀 때 그
   );
   // 완료를 쓴 쓰기 순번도 답과 같다.
   assert.equal(row("SELECT finished_seq FROM tasks WHERE id = ?", second.id).finished_seq, 10);
+});
+
+// 작업 31에서 대응표를 만들며 더했다. S31의 "완료 근거" 부분을 따로 확인하는 테스트가 없었다.
+test("S31: 직접 맡긴 말은 작업을 완료로 쓰는 근거로 달 수 없다. 원본 시각이 아무리 늦어도 누가 써도 거부된다", (t) => {
+  const { ledger, requestId, revisionAt } = setup(t);
+  const { id: taskId } = ledger.addTask(triage, { requestId, work: "원인 조사" });
+  const said = conversationRevision(ledger, "23:00");
+  const ticket = revisionAt("10:00");
+  const count = ledger.changesSince(0).length;
+
+  for (const actor of [verifier, user]) {
+    assert.throws(
+      () => ledger.completeTask(actor, { taskId, evidence: [said] }),
+      rejectsWith("evidence_not_allowed"),
+      actor.kind,
+    );
+    // 쓸 수 있는 판본과 함께 달아도 거부된다.
+    assert.throws(
+      () => ledger.completeTask(actor, { taskId, evidence: [ticket, said] }),
+      rejectsWith("evidence_not_allowed"),
+      actor.kind,
+    );
+  }
+  assert.equal(taskOf(ledger, requestId, taskId).status, "todo");
+  assert.equal(ledger.changesSince(0).length, count);
+  // 같은 작업은 업무 기록의 판본으로는 완료로 쓸 수 있다.
+  ledger.completeTask(verifier, { taskId, evidence: [ticket] });
+  assert.equal(taskOf(ledger, requestId, taskId).status, "done");
+});
+
+// 작업 31에서 대응표를 만들며 더했다. S27의 담당과 대기 대상 부분을 따로 확인하는 테스트가 없었다.
+test("S27: 사용자가 작업의 담당과 대기 대상을 같은 값으로 다시 쓰면 바로잡은 시각이 바뀐 한 건이 남는다", (t) => {
+  const { ledger, clock, requestId } = setup(t);
+  const { id: taskId } = ledger.addTask(triage, {
+    requestId,
+    work: "변경 대상 확인",
+    assignee: minsu,
+    status: "waiting",
+    waitingFor: { party: csTeam, what: "변경 대상 목록" },
+  });
+  clock.set("10:00");
+  ledger.updateTask(user, { taskId, assignee: minsu });
+  ledger.updateTask(user, { taskId, waitingFor: { party: csTeam, what: "변경 대상 목록" } });
+
+  clock.set("11:00");
+  const count = ledger.changesSince(0).length;
+  ledger.updateTask(user, { taskId, assignee: minsu });
+  const assignee = ledger.changesSince(0).slice(count);
+  assert.deepEqual(
+    assignee.map((change) => [change.target, change.before, change.after]),
+    [
+      [
+        { kind: "task", id: taskId },
+        { assignee: { value: minsu, correctedAt: stored("10:00"), evidenceAt: null } },
+        { assignee: { value: minsu, correctedAt: stored("11:00"), evidenceAt: null } },
+      ],
+    ],
+  );
+
+  clock.set("11:30");
+  const before = ledger.changesSince(0).length;
+  ledger.updateTask(user, { taskId, waitingFor: { party: csTeam, what: "변경 대상 목록" } });
+  const waiting = ledger.changesSince(0).slice(before);
+  assert.deepEqual(
+    waiting.map((change) => [change.target, change.before, change.after]),
+    [
+      [
+        { kind: "task", id: taskId },
+        {
+          waitingFor: {
+            value: { party: csTeam, what: "변경 대상 목록" },
+            correctedAt: stored("10:00"),
+            evidenceAt: null,
+          },
+        },
+        {
+          waitingFor: {
+            value: { party: csTeam, what: "변경 대상 목록" },
+            correctedAt: stored("11:30"),
+            evidenceAt: null,
+          },
+        },
+      ],
+    ],
+  );
+  // 비서가 같은 값을 다시 쓰면 남지 않는다.
+  const quiet = ledger.changesSince(0).length;
+  ledger.updateTask(triage, { taskId, assignee: minsu });
+  assert.equal(ledger.changesSince(0).length, quiet);
+});
+
+// 1회차 리뷰에서 더했다. 앞 테스트는 다시 쓰기 전에 시계를 움직이므로, 시각까지 같은 쓰기를 건너뛰는 구현을 잡지 못했다.
+test("S27: 시계가 멈춰 있어도 사용자가 담당과 대기 대상을 같은 값으로 연달아 쓰면 쓰기마다 쓰기 순번이 다른 한 건이 남는다", (t) => {
+  const { ledger, clock, requestId } = setup(t);
+  const { id: taskId } = ledger.addTask(triage, {
+    requestId,
+    work: "변경 대상 확인",
+    assignee: minsu,
+    status: "waiting",
+    waitingFor: { party: csTeam, what: "변경 대상 목록" },
+  });
+  clock.set("10:00");
+  const waitingFor = { party: csTeam, what: "변경 대상 목록" };
+  const assigneeState = { value: minsu, correctedAt: stored("10:00"), evidenceAt: null };
+  const waitingState = { value: waitingFor, correctedAt: stored("10:00"), evidenceAt: null };
+  for (const [field, input, state] of [
+    ["assignee", { assignee: minsu }, assigneeState],
+    ["waitingFor", { waitingFor }, waitingState],
+  ] as const) {
+    const count = ledger.changesSince(0).length;
+    ledger.updateTask(user, { taskId, ...input });
+    ledger.updateTask(user, { taskId, ...input });
+    ledger.updateTask(user, { taskId, ...input });
+    const written = ledger.changesSince(0).slice(count);
+    // 첫 쓰기는 비서가 정한 값을 사용자가 바로잡은 것이고, 뒤의 두 쓰기는 값도 시각도 같지만 한 건씩 남는다.
+    assert.deepEqual(
+      written.slice(1).map((change) => [change.actor, change.target, change.before, change.after]),
+      [
+        [user, { kind: "task", id: taskId }, { [field]: state }, { [field]: state }],
+        [user, { kind: "task", id: taskId }, { [field]: state }, { [field]: state }],
+      ],
+      field,
+    );
+    assert.equal(written.length, 3, field);
+    assert.equal(new Set(written.map((change) => change.writeSeq)).size, 3, field);
+  }
 });

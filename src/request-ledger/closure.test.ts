@@ -253,7 +253,7 @@ test("S17: 닫힌 이유마다 필요한 확인을 모두 채우면 닫히고, �
   }
 });
 
-test("닫기 표의 closeRequest, 끝내기로 정하지 않은 열린 요청: 주체와 이유마다 표대로 받아들이거나 거부한다", (t) => {
+test("S17, S19: 닫기 표의 closeRequest, 끝내기로 정하지 않은 열린 요청: 주체와 이유마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     actor: Actor;
@@ -512,7 +512,7 @@ test("닫기 표의 closeRequest, 끝내기로 정하지 않은 열린 요청: �
   }
 });
 
-test("닫기 표의 closeRequest, 끝내기로 정한 요청: 주체마다 표대로 받아들이거나 거부한다", (t) => {
+test("S18, S19: 닫기 표의 closeRequest, 끝내기로 정한 요청: 주체마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     /** 끝내기로 정하고 그 결정의 식별자를 돌려준다. */
@@ -718,7 +718,7 @@ test("닫기 표의 closeRequest, 끝내기로 정한 요청: 주체마다 표�
   }
 });
 
-test("닫기 표의 confirmClosure: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
+test("S17, S24: 닫기 표의 confirmClosure: 대상과 주체마다 표대로 받아들이거나 거부한다", (t) => {
   type Case = {
     name: string;
     /** 대상을 만들고, 가리킬 결정의 식별자를 돌려준다. */

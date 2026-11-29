@@ -174,7 +174,7 @@ test("S2: 비서가 사용자 지정이 걸린 값과 같은 값을 쓰면 거�
   assert.deepEqual(Object.keys(last?.after as object), ["importance"]);
 });
 
-test("S15: 제목 없이 등록하면 거부된다", (t) => {
+test("제목 없이 등록하면 거부된다", (t) => {
   const { ledger } = openTestLedger(t);
 
   const withoutTitle: unknown[] = [
