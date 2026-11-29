@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>사용자 · 비서 · 요청의 상태 워크플로우</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #202f2b;
+      --muted: #4a6058;
+      --green: #195747;
+      --paper: #faf9f5;
+      --line: #bfcac0;
+      --work: #884b2c;
+      --user: #1f4f7a;
+      --user-bg: #eaf1f8;
+      --butler-bg: #e8f1e9;
+      --mate-bg: #f6f1e4;
+      --state-bg: #fff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 1rem/1.6 "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    main { max-width: 1480px; margin: auto; padding: 44px clamp(16px, 3vw, 48px) 56px; }
+    header { border-top: 3px solid var(--green); padding-top: 20px; margin-bottom: 20px; }
+    h1, h2, p, figure, ul { margin: 0; }
+    h1 { font-size: clamp(1.7rem, 3.4vw, 2.6rem); letter-spacing: -.04em; line-height: 1.25; }
+    header p { color: var(--muted); margin-top: 12px; max-width: 60em; }
+    code { font: .9em ui-monospace, "SF Mono", Menlo, monospace; }
+
+    .summary { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 14px 22px; margin-bottom: 24px; }
+    .summary strong { display: block; margin-bottom: 4px; }
+    .summary ul { padding-left: 1.2em; color: var(--muted); }
+
+    figure { border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden; margin-top: 24px; }
+    figcaption { padding: 14px 22px; border-bottom: 1px solid var(--line); font-weight: 700; }
+    figcaption span { font-weight: 400; color: var(--muted); margin-left: 8px; }
+    .figure-note { border-top: 1px solid var(--line); padding: 12px 22px; color: var(--muted); font-size: .95rem; }
+    .scroll { overflow-x: auto; }
+
+    /* 수영 레인 */
+    .lanes {
+      display: grid;
+      grid-template-columns: 92px repeat(8, minmax(150px, 1fr));
+      min-width: 1380px;
+    }
+    .lanes > div { border-right: 1px solid #e3e8e2; border-bottom: 1px solid #e3e8e2; padding: 10px; }
+    .lanes > div:nth-child(9n) { border-right: 0; }
+    .lanes .step {
+      background: #f4f6f2; font-weight: 700; font-size: .95rem; text-align: center; padding: 8px 6px;
+      position: relative;
+    }
+    .lanes .step small { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; }
+    .lanes .step:not(.first)::before {
+      content: "→"; position: absolute; left: -9px; top: 50%; transform: translateY(-50%);
+      color: var(--green); font-weight: 700; background: #f4f6f2;
+    }
+    .lanes .lane {
+      font-weight: 700; font-size: .92rem; display: flex; align-items: center; justify-content: center; text-align: center;
+      line-height: 1.35;
+    }
+    .lanes .lane small { display: block; font-weight: 400; color: var(--muted); font-size: .76rem; }
+    .lane.user { background: var(--user-bg); color: var(--user); }
+    .lane.butler { background: var(--butler-bg); color: var(--green); }
+    .lane.mate { background: var(--mate-bg); color: var(--work); }
+    .lane.state { background: #f4f6f2; }
+    .row-user { background: #f7fafd; }
+    .row-butler { background: #f7fbf7; }
+    .row-mate { background: #fcfaf4; }
+    .row-state { background: #fff; }
+    .last-row { border-bottom: 0 !important; }
+
+    .card {
+      border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 8px 10px; font-size: .84rem; line-height: 1.5;
+    }
+    .card + .card { margin-top: 8px; }
+    .card b { display: block; font-size: .87rem; }
+    .card .n {
+      display: inline-flex; width: 1.45em; height: 1.45em; border-radius: 50%; align-items: center; justify-content: center;
+      font-size: .74rem; font-weight: 700; color: #fff; margin-right: 5px; vertical-align: 1px;
+    }
+    .row-user .card { border-color: #b9cde0; }
+    .row-user .n { background: var(--user); }
+    .row-butler .card { border-color: #a9c4b1; }
+    .row-butler .n { background: var(--green); }
+    .row-mate .card { border-color: #d9c79a; }
+    .row-mate .n { background: var(--work); }
+    .card.loop { border-style: dashed; }
+    .quote { color: var(--muted); }
+
+    .chip {
+      display: inline-block; border-radius: 999px; padding: 1px 10px; font-size: .8rem; font-weight: 700; border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .chip.open { background: #eef0ee; color: #45544e; border-color: #c9d1ca; }
+    .chip.prog { background: #e3efe6; color: var(--green); border-color: #a9c4b1; }
+    .chip.done { background: var(--green); color: #fff; }
+    .chip.mine { background: #fde9d6; color: #8a4a12; border-color: #e8bf95; }
+    .chip.hold { background: #f0e9f7; color: #5b3c84; border-color: #cdbbe3; }
+    .chip.end { background: #faf0e8; color: var(--work); border-color: #c9aa96; }
+    .state-cell { font-size: .84rem; line-height: 1.55; }
+    .state-cell .progress { display: block; margin-top: 6px; color: var(--ink); }
+    .state-cell .progress::before { content: "목록의 한 줄 "; color: var(--muted); font-size: .76rem; display: block; }
+    .state-cell .tasks { display: block; margin-top: 6px; color: var(--muted); font-size: .78rem; }
+
+    /* 상태 전이 그림 */
+    .diagram { display: block; width: 100%; min-width: 1100px; }
+    .diagram text { fill: var(--ink); text-anchor: middle; }
+    .diagram .box { fill: #fafbf8; stroke: #a5b4a7; }
+    .diagram .closed { fill: #e8f1e9; stroke: #94ac99; }
+    .diagram .group { fill: #fcfcfa; stroke: #a5b4a7; }
+    .diagram .open-group { fill: #f4f6f2; stroke: #a5b4a7; stroke-dasharray: 3 4; }
+    .diagram .ending { fill: #faf0e8; stroke: #c9aa96; }
+    .diagram .heading { font-size: 21px; font-weight: 700; }
+    .diagram .detail { font-size: 13.5px; fill: var(--muted); }
+    .diagram .who-user { font-size: 13.5px; font-weight: 600; fill: var(--user); }
+    .diagram .who-butler { font-size: 13.5px; font-weight: 600; fill: var(--green); }
+    .diagram text.start { text-anchor: start; }
+    .route { fill: none; stroke: var(--green); stroke-width: 2; marker-end: url(#arrow); }
+    .route.back { stroke: var(--work); stroke-dasharray: 6 5; marker-end: url(#arrow-work); }
+
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid #e3e8e2; }
+    th { background: #f4f6f2; font-size: .88rem; }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { font-weight: 700; white-space: nowrap; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 12px 22px; border-top: 1px solid var(--line); font-size: .88rem; color: var(--muted); }
+    .legend span.item { display: inline-flex; align-items: center; gap: 6px; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>사용자 · 비서 · 요청의 상태 워크플로우</h1>
+    <p>사용자가 맡긴 일 하나가 접수돼 닫힐 때까지, 누가 무엇을 하고 그때 요청(티켓)이 목록에 어떻게 보이는지를 한 장에 그렸다. 예시는 첫 버전 사례의 "결제 오류 원인 조사"다. 조사는 비서에게 맡기고 CS팀 회신은 사용자가 하기로 한 요청이다.</p>
+  </header>
+
+  <section class="summary">
+    <strong>읽는 법</strong>
+    <ul>
+      <li>요청의 <b>상태</b>는 접수, 진행 중, 닫힘 셋뿐이다. 접수와 진행 중은 누가 따로 바꾸는 값이 아니라 작업의 진행에서 계산된다.</li>
+      <li><b>닫힘</b>은 계산되지 않는다. 약속한 결과와 전달 같은 필요한 확인을 채워 닫거나, 사용자가 요청 전체를 끝났다고 직접 표시할 때만 생긴다. 작업이 모두 끝나도 저절로 닫히지 않는다.</li>
+      <li>열린 요청이 지금 어떤 처지인지는 <b>표시</b>(내 차례, 보류, 끝내기로 정함)와 <b>목록의 한 줄</b>(진척)로 드러난다.</li>
+      <li>사용자가 나서는 때는 셋이다. 일을 맡길 때, 비서가 물을 때, 사용자의 몫으로 남긴 일을 할 때다. 그 밖에는 언제든 끼어들어 바로잡을 수 있다.</li>
+    </ul>
+  </section>
+
+  <figure>
+    <figcaption>한 요청이 끝날 때까지 <span>동그라미 숫자는 일어나는 순서</span></figcaption>
+    <div class="scroll">
+      <div class="lanes">
+        <!-- 머리줄 -->
+        <div class="step first" style="background:#fff"></div>
+        <div class="step first">맡기기</div>
+        <div class="step">배정</div>
+        <div class="step">진행</div>
+        <div class="step">물어보기</div>
+        <div class="step">답하기</div>
+        <div class="step">결과 확인</div>
+        <div class="step">남은 일 알림</div>
+        <div class="step">닫기</div>
+
+        <!-- 사용자 -->
+        <div class="lane user">사용자</div>
+        <div class="row-user">
+          <div class="card"><b><span class="n">1</span>대화로 맡긴다</b><span class="quote">"결제 오류 원인 조사해 줘. 회신은 내가 할게."</span> Jira 티켓을 짚어 준다.</div>
+        </div>
+        <div class="row-user"></div>
+        <div class="row-user"></div>
+        <div class="row-user"></div>
+        <div class="row-user">
+          <div class="card"><b><span class="n">9</span>승인한다</b>목록에서 하든 대화에서 하든 같은 요청에 남는다.</div>
+        </div>
+        <div class="row-user"></div>
+        <div class="row-user">
+          <div class="card"><b><span class="n">15</span>자기 몫을 한다</b>Slack 스레드에 CS팀 회신을 쓴다.</div>
+        </div>
+        <div class="row-user"></div>
+
+        <!-- 비서 -->
+        <div class="lane butler">비서</div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">2</span>요청으로 올린다</b>제목, 작업 둘(조사, 회신), 약속한 결과를 정하고 Jira 티켓을 연결한다. 조사만 맡긴 것으로 적는다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">3</span>팀원에게 배정한다</b>조사에 맞는 팀원을 골라 할 일과 기대하는 결과를 전달한다. 필요한 권한만 넘긴다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">6</span>보고를 적는다</b>받은 그대로 요청에 남기고 목록의 한 줄을 고친다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">8</span>사용자에게 묻는다</b>기록으로 답할 수 있으면 직접 답한다. 권한이 필요한 일이라 승인을 요청하고 알린다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">10</span>그 팀원에게만 전달한다</b>승인받은 권한을 더해 일을 이어 맡긴다. 다른 팀원은 그동안 멈추지 않았다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">13</span>근거를 대조한다</b>기대한 결과에 맞으면 조사 작업을 완료로 옮긴다. 이때 회신이 진행할 수 있게 된다.</div>
+          <div class="card loop"><b>부족하면</b>부족한 점을 남기고 보완을 맡긴 뒤 다시 확인한다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">14</span>남은 일을 알린다</b><span class="quote">"조사 완료 · CS팀 회신은 내 차례"</span>를 근거와 함께 알린다. 요청은 닫지 않는다.</div>
+        </div>
+        <div class="row-butler">
+          <div class="card"><b><span class="n">16</span>전달을 확인하고 닫는다</b>회신한 기록이 연결되면 약속한 결과가 이루어졌는지 확인하고 닫은 뒤 알린다.</div>
+        </div>
+
+        <!-- 팀원 -->
+        <div class="lane mate">AI 팀원</div>
+        <div class="row-mate"></div>
+        <div class="row-mate">
+          <div class="card"><b><span class="n">4</span>일을 시작한다</b>넘겨받은 범위 안에서만 실행한다.</div>
+        </div>
+        <div class="row-mate">
+          <div class="card"><b><span class="n">5</span>진행을 보고한다</b><span class="quote">"재현 조건 확인 중"</span></div>
+        </div>
+        <div class="row-mate">
+          <div class="card"><b><span class="n">7</span>질문한다</b><span class="quote">"운영 DB 조회 권한이 필요합니다."</span> 답을 기다린다.</div>
+        </div>
+        <div class="row-mate">
+          <div class="card"><b><span class="n">11</span>이어 간다</b></div>
+        </div>
+        <div class="row-mate">
+          <div class="card"><b><span class="n">12</span>결과와 근거를 보고한다</b>원인과 조회 결과를 붙인다.</div>
+        </div>
+        <div class="row-mate"></div>
+        <div class="row-mate"></div>
+
+        <!-- 요청의 상태 -->
+        <div class="lane state last-row">요청<small>(티켓)</small></div>
+        <div class="row-state state-cell last-row">
+          <span class="chip open">접수</span>
+          <span class="tasks">조사 · 할 일<br>회신 · 할 일 (조사를 기다림)</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span>
+          <span class="progress">배정함</span>
+          <span class="tasks">조사 · 진행 중</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span>
+          <span class="progress">재현 조건 확인 중</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span> <span class="chip mine">내 차례</span>
+          <span class="progress">내 승인 필요 · 운영 DB 조회</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span>
+          <span class="progress">원인 조회 중</span>
+          <span class="tasks">내 차례가 풀린다</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span> <span class="chip mine">내 차례</span>
+          <span class="progress">조사 완료 · 회신 남음</span>
+          <span class="tasks">조사 · 완료 (기록에서 확인)<br>회신 · 진행할 수 있음<br>조사가 완료되는 순간 내 차례가 된다</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip prog">진행 중</span> <span class="chip mine">내 차례</span>
+          <span class="progress">조사 완료 · 회신 남음</span>
+          <span class="tasks">표시는 그대로이고 알림이 전달된다. 맡긴 작업이 끝나도 회신이 남아 닫히지 않는다</span>
+        </div>
+        <div class="row-state state-cell last-row">
+          <span class="chip done">닫힘 · 완료</span>
+          <span class="tasks">조사 · 완료<br>회신 · 완료<br>근거와 함께 닫힌 목록에 남는다</span>
+        </div>
+      </div>
+    </div>
+    <div class="legend">
+      <span class="item"><span class="chip open">접수</span> 시작한 작업이 없다</span>
+      <span class="item"><span class="chip prog">진행 중</span> 시작한 작업이 있거나 끝내기로 정했다</span>
+      <span class="item"><span class="chip done">닫힘</span> 필요한 확인을 모두 채워 닫았다</span>
+      <span class="item"><span class="chip mine">내 차례</span> 사용자가 답하거나 조치해야 나아간다</span>
+    </div>
+  </figure>
+
+  <figure>
+    <figcaption>요청의 상태와 누가 옮기는가 <span>파란 글씨는 사용자, 초록 글씨는 비서</span></figcaption>
+    <div class="scroll">
+      <svg class="diagram" viewBox="0 0 1260 505" role="img" aria-label="요청의 상태 전이">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#195747"/></marker>
+          <marker id="arrow-work" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#884b2c"/></marker>
+        </defs>
+
+        <!-- 열린 요청 -->
+        <rect class="open-group" x="20" y="70" width="820" height="330" rx="16"/>
+        <text class="start" x="40" y="99" style="font-size:17px;font-weight:700">열린 요청</text>
+        <text class="detail start" x="124" y="99">접수인지 진행 중인지는 저장하지 않고, 조회할 때 작업에서 계산한다</text>
+
+        <!-- 접수 -->
+        <rect class="box" x="45" y="160" width="170" height="110" rx="12"/>
+        <text class="heading" x="130" y="205">접수</text>
+        <text class="detail" x="130" y="232">시작한 작업이 없다</text>
+
+        <!-- 진행 중 묶음 -->
+        <rect class="group" x="340" y="118" width="480" height="262" rx="14"/>
+        <text class="heading" x="580" y="150">진행 중</text>
+        <rect class="box" x="365" y="170" width="180" height="100" rx="12"/>
+        <text x="455" y="210" style="font-size:18px;font-weight:700">처리 중</text>
+        <text class="detail" x="455" y="236">시작한 작업이 있다</text>
+        <rect class="ending" x="605" y="170" width="180" height="100" rx="12"/>
+        <text x="695" y="210" style="font-size:18px;font-weight:700">끝내기로 정함</text>
+        <text class="detail" x="695" y="236">철회 · 맡지 않음 · 이관</text>
+        <path class="route" d="M545 220 H603"/>
+
+        <!-- 접수 ↔ 처리 중 -->
+        <path class="route" d="M215 195 H363"/>
+        <text class="detail" x="278" y="183">작업이 시작되면</text>
+        <path class="route back" d="M365 245 H217"/>
+        <text class="detail" x="278" y="267">시작한 작업이</text>
+        <text class="detail" x="278" y="285">없어지면</text>
+
+        <!-- 접수 → 끝내기로 정함 -->
+        <path class="route" d="M130 270 V345 H650 V272"/>
+        <text class="detail" x="480" y="366">시작 전에도 끝내기로 정할 수 있다</text>
+
+        <!-- 끝내기로 정하는 주체 -->
+        <text class="who-user" x="490" y="300">맡지 않음 · 이관은 사용자만 정한다</text>
+        <text class="who-butler" x="490" y="320">철회는 기록으로 확인하면 비서도 정한다</text>
+
+        <!-- 닫힘 -->
+        <rect class="closed" x="1030" y="160" width="200" height="150" rx="12"/>
+        <text class="heading" x="1130" y="212">닫힘</text>
+        <text class="detail" x="1130" y="240">완료 · 철회 · 이관</text>
+        <text class="detail" x="1130" y="260">맡지 않음 · 요청 아님</text>
+
+        <!-- 열린 요청 → 닫힘 -->
+        <path class="route" d="M840 235 H1028"/>
+        <text class="who-butler" x="935" y="192">필요한 확인을</text>
+        <text class="who-butler" x="935" y="210">기록으로 모두 채움</text>
+        <text class="who-user" x="935" y="262">요청 전체가 끝났다고</text>
+        <text class="who-user" x="935" y="280">직접 표시 · 직접 확인</text>
+        <text class="detail" x="935" y="306">접수에서도 바로 닫을 수 있다</text>
+
+        <!-- 다시 열기 -->
+        <path class="route back" d="M1130 160 V30 H420 V68"/>
+        <text class="who-user" x="775" y="20">다시 열기 · 사용자는 언제든</text>
+        <text class="who-butler start" x="430" y="52">비서는 닫힌 뒤 새 기록이 있고, 사용자의 결정이나 직접 확인이 든 닫힘이 아닐 때만</text>
+
+        <!-- 사유 거두기 -->
+        <path class="route back" d="M740 270 V440 H250 V402"/>
+        <text class="detail" x="630" y="466">사유를 거두거나 다시 열면 열린 요청으로 돌아가고, 그때의 작업에 따라 접수나 처리 중이 된다</text>
+        <text class="detail" x="630" y="486">사유는 사용자가 언제든 거둔다. 비서는 기록으로 확인한 철회만, 그 뒤의 새 기록이 있을 때 거둔다</text>
+      </svg>
+    </div>
+    <div class="figure-note">접수와 진행 중은 저장하는 값이 아니다. 작업이 하나라도 진행 중이거나 대기이거나 완료이면 진행 중이고, 끝내기로 정한 요청도 닫기 전까지 진행 중이다. 진행하던 유일한 작업을 취소하거나 할 일로 되돌리면 접수로 돌아간다. 닫는 화살표가 열린 요청의 테두리에서 나가는 것은 접수에서도 닫을 수 있어서다. 미정인 요청을 사용자가 요청 아님으로 닫을 때, 시작 전에 사용자가 요청 전체를 끝났다고 표시할 때, 맡지 않음이나 이관의 확인을 한 번에 낼 때가 그렇다. 작업이 모두 끝나도 약속한 결과의 확인이 남아 있으면 닫히지 않는다.</div>
+  </figure>
+
+  <figure>
+    <figcaption>사용자가 중간에 끼어들 때 <span>사용자가 정한 것은 비서의 판단보다 앞선다</span></figcaption>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>사용자가 하는 일</th><th>비서가 하는 일</th><th>요청에 보이는 것</th><th>언제까지 지켜지나</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>작업 하나를 보류한다</td>
+            <td>그 작업의 팀원만 멈춘다. 다른 작업은 계속한다. 사용자가 정해 둔 재개 조건이 기록에서 확인되면 푼다.</td>
+            <td><span class="chip prog">진행 중</span> <span class="chip hold">보류 · 로그 조사</span> 보류한 작업의 이름이 함께 보인다. 다른 작업은 제 표시대로 남는다. 예: <span class="chip mine">내 차례</span> 회신 초안 검토</td>
+            <td rowspan="2">사용자가 풀거나 재개 조건이 이루어질 때까지</td>
+          </tr>
+          <tr>
+            <td>요청 전체를 보류한다</td>
+            <td>그 요청의 팀원을 모두 멈춘다. 재개 조건이 기록에서 확인되면 푼다.</td>
+            <td><span class="chip prog">진행 중</span> <span class="chip hold">보류 · 요청 전체</span> 모든 작업이 보류로 보이고 차례가 없다. 풀리지 않은 질문이나 승인이 있으면 내 차례는 남는다</td>
+          </tr>
+          <tr>
+            <td>방향을 바꾼다</td>
+            <td>요청에 남기고, 그때 일하던 팀원에게 전달한다.</td>
+            <td><span class="chip prog">진행 중</span> 방향 변경이 요청에 남는다</td>
+            <td>그 요청에만 적용한다. 다음부터도 적용할지 함께 받는다</td>
+          </tr>
+          <tr>
+            <td>값을 바로잡는다<br><span style="font-weight:400;color:var(--muted)">제목, 긴급도, 약속한 결과, 담당, 상태</span></td>
+            <td>그대로 반영한다. 근거 없이 덮어쓰지 않는다. 담당을 바꾼 작업은 맡긴 범위에서 빠져 팀원을 멈춘다.</td>
+            <td>바로잡은 값과 사용자가 정했다는 표시</td>
+            <td>긴급도 같은 지시는 사용자가 풀 때까지. 상태 같은 사실은 그 뒤의 새 기록이 생길 때까지</td>
+          </tr>
+          <tr>
+            <td>맡지 않기로 정한다</td>
+            <td>진행 중인 팀원을 멈춘다. 그 결정이 요청자에게 전달된 것을 확인하면 닫는다.</td>
+            <td><span class="chip prog">진행 중</span> <span class="chip end">끝내기로 정함 · 맡지 않음</span> 남은 작업은 멈춰야 함. 남은 확인: 요청자에게 전달</td>
+            <td rowspan="2">사용자가 거둘 때까지. 비서는 거둘 수 없다</td>
+          </tr>
+          <tr>
+            <td>이관하기로 정한다<br><span style="font-weight:400;color:var(--muted)">넘겨받는 쪽을 함께 정한다</span></td>
+            <td>진행 중인 팀원을 멈춘다. 그 결정이 요청자에게 전달된 것과 넘겨받는 쪽이 인수한 것을 모두 확인해야 닫는다.</td>
+            <td><span class="chip prog">진행 중</span> <span class="chip end">끝내기로 정함 · 이관</span> 남은 작업은 멈춰야 함. 남은 확인: 요청자에게 전달, 넘겨받는 쪽의 인수</td>
+          </tr>
+          <tr>
+            <td>작업 하나를 끝났다고<br>직접 표시한다</td>
+            <td>그 작업만 완료로 남긴다. 약속한 결과나 전달의 확인이 남아 있으면 요청은 닫지 않고 계속 추적한다. 기록이 어긋나도 스스로 되돌리지 않고 어긋난 점을 남긴다.</td>
+            <td><span class="chip prog">진행 중</span> 그 작업만 사용자가 표시한 완료</td>
+            <td>사용자가 되돌릴 때까지</td>
+          </tr>
+          <tr>
+            <td>요청 전체를 끝났다고<br>직접 표시한다</td>
+            <td>기록 확인을 기다리지 않고, 완료에 필요한 확인을 모두 사용자가 확인한 것으로 채워 닫는다. 진행 중인 팀원은 멈춘다. 기록이 어긋나도 스스로 다시 열지 않고 어긋난 점을 남긴다.</td>
+            <td><span class="chip done">닫힘 · 완료</span> 사용자가 표시한 완료</td>
+            <td>사용자가 다시 열 때까지</td>
+          </tr>
+          <tr>
+            <td>다시 연다</td>
+            <td>닫을 때 쓴 근거만으로는 다시 닫지 않는다. 그 뒤의 새 기록이 있어야 한다.</td>
+            <td>남은 작업에 따라 <span class="chip open">접수</span> 또는 <span class="chip prog">진행 중</span></td>
+            <td>—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="figure-note">비서가 스스로 판단할 수 없는 것은 추측으로 정하지 않고 확인할 사항으로 남겨 묻는다. 질문과 승인은 요청을 내 차례로 만들고, 사용자가 답하면 비서가 그 결정대로 이어 간다.</div>
+  </figure>
+</main>
+</body>
+</html>
