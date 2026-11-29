@@ -374,14 +374,15 @@ test("S24: 아직 답하지 않았거나 없는 확인할 사항은 근거로 �
       }),
     rejectsWith("evidence_not_found"),
   );
+  // 보고 근거는 작업의 완료와 약속한 일이 이루어졌다는 확인에만 달 수 있다. 사용자의 쓰기여도 그렇다.
   assert.throws(
     () =>
       ledger.setPriority(user, {
         requestId,
         urgency: "high",
-        evidence: [{ kind: "artifact", artifactId: "artifact-1" } as never],
+        evidence: [{ kind: "artifact", artifactId: "artifact-1" }],
       }),
-    rejectsWith("invalid_argument"),
+    rejectsWith("evidence_not_allowed"),
   );
   assert.equal(ledger.getRequest(requestId).urgency.value, null);
 });

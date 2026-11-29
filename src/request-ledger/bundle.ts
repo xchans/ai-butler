@@ -2,6 +2,7 @@
 // 함께 쓰는 것을 둔다. 사용자가 끊은 연결과 사용자가 나눈 요청이라는 표시, 작업을 다른 요청으로 옮기는 일,
 // 두 요청에 걸친 쓰기가 남기는 변경 이력이다.
 import type { Row, WriteScope } from "./changes.ts";
+import { touchDelegation } from "./delegation.ts";
 import { assertNotClosed, readEnding } from "./ending.ts";
 import { LedgerError } from "./errors.ts";
 import { inheritHold } from "./hold.ts";
@@ -181,10 +182,20 @@ export type Moved = {
   readonly openItems: string[];
   readonly notices: string[];
   readonly materials: string[];
+  /** 작업과 함께 옮긴 그 작업에 대한 확인 내용. */
+  readonly checks: string[];
 };
 
 export function nothingMoved(): Moved {
-  return { tasks: [], links: [], holds: [], openItems: [], notices: [], materials: [] };
+  return {
+    tasks: [],
+    links: [],
+    holds: [],
+    openItems: [],
+    notices: [],
+    materials: [],
+    checks: [],
+  };
 }
 
 /** 변경 이력에 적는 모습. 옮긴 것이 있는 종류만 적는다. */
@@ -196,8 +207,8 @@ function movedSnapshot(moved: Moved): JsonValue {
  * 작업 하나를 다른 요청으로 옮긴다. 합치기, 나누기, `moveTask`가 함께 쓴다.
  * 검사는 부르는 쪽이 모두 마친 뒤에 부른다. 여기서는 거부하지 않는다.
  * - 작업의 속한 요청을 바꾼다. 더한 쓰기 순번은 그대로 둔다. 사용자가 옮겼으면 사용자가 옮긴 작업으로 표시한다.
- * - 그 작업을 가리키는 연결, 확인할 사항, 준비 자료, 보류, 알릴 일이 함께 간다. 알릴 일은 그 작업에 대한 것과
- *   그 작업에 달린 확인할 사항에 대한 것이 모두 간다.
+ * - 그 작업을 가리키는 연결, 확인할 사항, 준비 자료, 보류, 알릴 일, 확인 내용이 함께 간다. 알릴 일은 그 작업에 대한
+ *   것과 그 작업에 달린 확인할 사항에 대한 것이 모두 간다.
  * - 떠나는 요청에 건 보류(`inherited`)가 있으면 작업이 물려받는다. 보류마다 그 작업의 보류로 새 줄을 만든다.
  * - 받는 요청에 작업이 더해진 쓰기 순번을 이 쓰기로 바꾼다. 제목을 쓴 뒤에 더해진 것으로 센다.
  * 옮긴 작업마다 변경 이력을 한 건 남기고, 함께 간 것의 식별자는 `moved`에 모아 부르는 쪽이 두 요청의 건에 적는다.
@@ -233,10 +244,19 @@ export function relocateTask(
     moved.notices,
     "task_id = ?1 OR open_item_id IN (SELECT id FROM open_items WHERE task_id = ?1)",
   );
+  // 그 작업에 대한 확인 내용도 작업을 따라가고, 연결이나 확인할 사항처럼 옮긴 것으로 두 요청의 건에 적는다.
+  // 배정과 그 아래의 줄은 작업을 따라가므로 바꿀 것이 없다.
+  follow("checks", moved.checks);
   for (const hold of inherited) {
     inheritHold(scope, hold, taskId, toRequestId);
   }
   scope.run("UPDATE requests SET added_seq = ? WHERE id = ?", scope.seq, toRequestId);
+  // 작업이 옮겨 갔으므로 떠나는 요청과 받는 요청의 작업이 바뀐 순번이 이 쓰기다.
+  // 맡긴 작업이면 두 요청의 맡긴 작업이 늘거나 준 것이다. 작업은 원래 맡긴 범위를 계속 따른다.
+  touchTasks(scope, [fromRequestId, toRequestId]);
+  if (task.delegation_id !== null) {
+    touchDelegation(scope, [fromRequestId, toRequestId]);
+  }
   moved.tasks.push(taskId);
   scope.record({
     target: { kind: "task", id: taskId },
@@ -244,6 +264,13 @@ export function relocateTask(
     before: { requestId: fromRequestId, userPlaced: wasUserPlaced },
     after: { requestId: toRequestId, userPlaced },
   });
+}
+
+/** 요청의 작업이 바뀐 순번을 이 쓰기로 바꾼다. */
+function touchTasks(scope: WriteScope, requestIds: readonly string[]): void {
+  for (const id of new Set(requestIds)) {
+    scope.run("UPDATE requests SET tasks_seq = ? WHERE id = ?", scope.seq, id);
+  }
 }
 
 /** 두 요청에 걸친 쓰기에서 한 요청에 남기는 건에 더 적을 것. 요청 단위의 값이 바뀌었으면 그 이전 값과 새 값이다. */

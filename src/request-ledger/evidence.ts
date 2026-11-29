@@ -17,7 +17,12 @@ export type CheckedEvidence = {
   readonly revisions: readonly { readonly revisionId: string; readonly originalAt: string }[];
   /** 판본 근거들의 원본 시각. 근거의 시각을 따지는 규칙이 쓴다. */
   readonly revisionTimes: readonly string[];
-  /** 판본 근거 가운데 가장 늦은 원본 시각. 판본 근거가 없으면 null. */
+  /**
+   * 보고 근거마다 보고 근거의 식별자와 그 보고를 받은 시각. 시각을 따질 때는 받은 시각을 판본의 원본 시각처럼 쓴다.
+   * 보고 근거를 달 수 있는 쓰기(작업의 완료와 "약속한 일이 이루어졌다"는 확인)에만 들어 있다.
+   */
+  readonly artifacts: readonly { readonly artifactId: string; readonly receivedAt: string }[];
+  /** 판본과 보고 근거 가운데 가장 늦은 시각. 둘 다 없으면 null. */
   readonly latestAt: string | null;
 };
 
@@ -25,38 +30,89 @@ export const NO_EVIDENCE: CheckedEvidence = {
   refs: [],
   revisions: [],
   revisionTimes: [],
+  artifacts: [],
   latestAt: null,
 };
 
+/** 근거를 확인할 때 따로 허용하는 것. */
+export type EvidenceOptions = {
+  /**
+   * 보고 근거를 받을지. 작업의 완료와 "약속한 일이 이루어졌다"는 확인만 받는다.
+   * 받지 않는 쓰기에 달면 사용자의 쓰기여도 거부한다.
+   */
+  readonly artifacts?: boolean;
+};
+
+/** 판본 근거 하나를 확인한다. 직접 맡긴 말의 판본은 근거로 달 수 없다. */
+function checkedRevision(scope: WriteScope, item: unknown): { id: string; originalAt: string } {
+  const { revisionId } = checkedFields(item, "판본 근거", ["kind", "revisionId"]);
+  const id = requiredText(revisionId, "근거의 revisionId");
+  const revision = scope.get(
+    `SELECT revisions.original_at, records.source
+       FROM revisions JOIN records ON records.id = revisions.record_id
+      WHERE revisions.id = ?`,
+    id,
+  );
+  if (revision === undefined) {
+    throw new LedgerError("evidence_not_found", `근거로 단 판본이 없다 (${id})`);
+  }
+  if (revision.source === CONVERSATION_SOURCE) {
+    throw new LedgerError("evidence_not_allowed", "직접 맡긴 말은 근거로 달 수 없다");
+  }
+  return { id, originalAt: String(revision.original_at) };
+}
+
+/** 보고 근거 하나를 확인하고 그 보고를 받은 시각을 돌려준다. */
+export function checkedArtifact(
+  scope: WriteScope,
+  item: unknown,
+): { id: string; receivedAt: string } {
+  const { artifactId } = checkedFields(item, "보고 근거", ["kind", "artifactId"]);
+  const id = requiredText(artifactId, "근거의 artifactId");
+  const artifact = scope.get(
+    `SELECT reports.received_at
+       FROM artifacts JOIN reports ON reports.id = artifacts.report_id
+      WHERE artifacts.id = ?`,
+    id,
+  );
+  if (artifact === undefined) {
+    throw new LedgerError("evidence_not_found", `근거로 단 보고 근거가 없다 (${id})`);
+  }
+  return { id, receivedAt: String(artifact.received_at) };
+}
+
 /**
  * 쓰기에 단 근거의 형태와, 근거로 달 수 있는 것인지 확인한다.
- * 비서의 쓰기에는 판본만 달 수 있고, 사용자 확인과 확인할 사항의 답은 사용자의 쓰기에만 붙는다.
+ * 비서의 쓰기에는 판본(과 허용한 쓰기에서는 보고 근거)만 달 수 있고, 사용자 확인과 확인할 사항의 답은
+ * 사용자의 쓰기에만 붙는다.
  */
-export function checkedEvidence(scope: WriteScope, given: unknown): CheckedEvidence {
+export function checkedEvidence(
+  scope: WriteScope,
+  given: unknown,
+  options: EvidenceOptions = {},
+): CheckedEvidence {
   if (given === undefined) {
     return NO_EVIDENCE;
   }
   const refs: EvidenceRef[] = [];
   const revisions: { revisionId: string; originalAt: string }[] = [];
+  const artifacts: { artifactId: string; receivedAt: string }[] = [];
   for (const item of everyItem(given, "근거(evidence)")) {
     const kind: unknown = (item as { kind?: unknown } | null)?.kind;
     if (kind === "revision") {
-      const { revisionId } = checkedFields(item, "판본 근거", ["kind", "revisionId"]);
-      const id = requiredText(revisionId, "근거의 revisionId");
-      const revision = scope.get(
-        `SELECT revisions.original_at, records.source
-           FROM revisions JOIN records ON records.id = revisions.record_id
-          WHERE revisions.id = ?`,
-        id,
-      );
-      if (revision === undefined) {
-        throw new LedgerError("evidence_not_found", `근거로 단 판본이 없다 (${id})`);
+      const revision = checkedRevision(scope, item);
+      refs.push({ kind, revisionId: revision.id });
+      revisions.push({ revisionId: revision.id, originalAt: revision.originalAt });
+    } else if (kind === "artifact") {
+      if (options.artifacts !== true) {
+        throw new LedgerError(
+          "evidence_not_allowed",
+          '보고 근거는 작업의 완료와 "약속한 일이 이루어졌다"는 확인에만 달 수 있다',
+        );
       }
-      if (revision.source === CONVERSATION_SOURCE) {
-        throw new LedgerError("evidence_not_allowed", "직접 맡긴 말은 근거로 달 수 없다");
-      }
-      refs.push({ kind, revisionId: id });
-      revisions.push({ revisionId: id, originalAt: String(revision.original_at) });
+      const artifact = checkedArtifact(scope, item);
+      refs.push({ kind, artifactId: artifact.id });
+      artifacts.push({ artifactId: artifact.id, receivedAt: artifact.receivedAt });
     } else if (kind === "user_confirmation") {
       checkedFields(item, "사용자 확인 근거", ["kind"]);
       if (scope.actor.kind !== "user") {
@@ -86,12 +142,26 @@ export function checkedEvidence(scope: WriteScope, given: unknown): CheckedEvide
     } else {
       throw new LedgerError(
         "invalid_argument",
-        "근거의 종류(kind)는 revision, user_confirmation, answer 가운데 하나다",
+        "근거의 종류(kind)는 revision, artifact, user_confirmation, answer 가운데 하나다",
       );
     }
   }
+  return evidenceFrom(refs, revisions, artifacts);
+}
+
+function evidenceFrom(
+  refs: readonly EvidenceRef[],
+  revisions: readonly { revisionId: string; originalAt: string }[],
+  artifacts: readonly { artifactId: string; receivedAt: string }[],
+): CheckedEvidence {
   const revisionTimes = revisions.map((revision) => revision.originalAt);
-  return { refs, revisions, revisionTimes, latestAt: latestOf(revisionTimes) };
+  return {
+    refs,
+    revisions,
+    revisionTimes,
+    artifacts,
+    latestAt: latestOf([...revisionTimes, ...artifacts.map((artifact) => artifact.receivedAt)]),
+  };
 }
 
 /**
@@ -101,6 +171,7 @@ export function checkedEvidence(scope: WriteScope, given: unknown): CheckedEvide
 export function combinedEvidence(...parts: readonly CheckedEvidence[]): CheckedEvidence {
   const refs = new Map<string, EvidenceRef>();
   const revisions = new Map<string, { revisionId: string; originalAt: string }>();
+  const artifacts = new Map<string, { artifactId: string; receivedAt: string }>();
   for (const part of parts) {
     for (const ref of part.refs) {
       refs.set(JSON.stringify(ref), ref);
@@ -108,22 +179,20 @@ export function combinedEvidence(...parts: readonly CheckedEvidence[]): CheckedE
     for (const revision of part.revisions) {
       revisions.set(revision.revisionId, revision);
     }
+    for (const artifact of part.artifacts) {
+      artifacts.set(artifact.artifactId, artifact);
+    }
   }
-  const revisionTimes = [...revisions.values()].map((revision) => revision.originalAt);
-  return {
-    refs: [...refs.values()],
-    revisions: [...revisions.values()],
-    revisionTimes,
-    latestAt: latestOf(revisionTimes),
-  };
+  return evidenceFrom([...refs.values()], [...revisions.values()], [...artifacts.values()]);
 }
 
 /** 그 근거 가운데 판본만 남긴 것. 쓰기 전체에 단 판본은 그 쓰기가 채우는 확인 모두의 근거가 된다. */
 export function revisionEvidence(evidence: CheckedEvidence): CheckedEvidence {
-  return {
-    ...evidence,
-    refs: evidence.refs.filter((ref) => ref.kind === "revision"),
-  };
+  return evidenceFrom(
+    evidence.refs.filter((ref) => ref.kind === "revision"),
+    evidence.revisions,
+    [],
+  );
 }
 
 /** 답하면서 값을 바꾸는 쓰기이면 그 답을 근거로 돌려준다. 그 밖의 쓰기에서는 근거가 없다. */
@@ -131,19 +200,44 @@ export function answerEvidence(scope: WriteScope): CheckedEvidence {
   return scope.answer === null ? NO_EVIDENCE : { ...NO_EVIDENCE, refs: [scope.answer] };
 }
 
-/** 시각을 따질 수 있는 근거들. 근거마다 식별자와 시각이다. 판본은 원본 시각이다. */
+/**
+ * 시각을 따지는 근거 하나의 열쇠. 종류와 식별자를 함께 적어, 종류가 다른 근거의 식별자가 철자가 겹쳐도 섞이지 않게 한다.
+ * 판본의 식별자 `artifact:x`와 보고 근거의 식별자 `x`도 다른 열쇠다.
+ */
+export function evidenceKey(kind: "revision" | "artifact", id: string): string {
+  return JSON.stringify([kind, id]);
+}
+
+/**
+ * 시각을 따질 수 있는 근거들. 근거마다 열쇠(`evidenceKey`)와 시각이다. 판본은 원본 시각, 보고 근거는 그 보고를 받은
+ * 시각이다. `overruledIds`가 같은 열쇠로 꺼낸다.
+ */
 export function timedEvidence(
   evidence: CheckedEvidence,
 ): { readonly id: string; readonly at: string }[] {
-  return evidence.revisions.map((revision) => ({
-    id: revision.revisionId,
-    at: revision.originalAt,
-  }));
+  return [
+    ...evidence.revisions.map((revision) => ({
+      id: evidenceKey("revision", revision.revisionId),
+      at: revision.originalAt,
+    })),
+    ...evidence.artifacts.map((artifact) => ({
+      id: evidenceKey("artifact", artifact.artifactId),
+      at: artifact.receivedAt,
+    })),
+  ];
 }
 
-/** 사용자가 되돌린 결정에 달았던 근거 참조들에서, 시각을 따질 수 있는 근거의 식별자를 꺼낸다. */
+/** 사용자가 되돌린 결정에 달았던 근거 참조들에서, 시각을 따질 수 있는 근거의 열쇠(`evidenceKey`)를 꺼낸다. */
 export function overruledIds(refs: readonly EvidenceRef[]): Set<string> {
-  return new Set(refs.flatMap((ref) => (ref.kind === "revision" ? [ref.revisionId] : [])));
+  return new Set(
+    refs.flatMap((ref) =>
+      ref.kind === "revision"
+        ? [evidenceKey("revision", ref.revisionId)]
+        : ref.kind === "artifact"
+          ? [evidenceKey("artifact", ref.artifactId)]
+          : [],
+    ),
+  );
 }
 
 /**

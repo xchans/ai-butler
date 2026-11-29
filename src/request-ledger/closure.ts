@@ -1,6 +1,7 @@
 // 닫기, 확인 채우기, 다시 열기. 요청을 닫으려면 닫힌 이유마다 정해진 확인을 모두 채워야 한다.
 // 누가 어떤 대상에 무엇으로 할 수 있는지는 스펙의 "닫기" 표를 따르고, 표에 없는 조합은 거부한다.
 import type { Row, WriteScope } from "./changes.ts";
+import { assertVerdictAllows, latestPromiseCheck } from "./check.ts";
 import {
   CLOSED_REASONS,
   type ClosedReason,
@@ -153,7 +154,9 @@ function applyConfirmations(
  * 요청을 닫는다. 대상에 따라 두 길이 있다.
  * - 끝내기로 정하지 않은 열린 요청: 닫힌 이유와 필요한 확인을 모두 받아 한 번에 닫는다. 하나라도 빠지면 거부하고
  *   아무것도 저장하지 않는다. 철회는 이 길로 닫을 수 없다. 사용자는 철회를 뺀 어느 이유로든 닫고,
- *   비서는 완료로만, 모든 확인을 판본으로 채워 닫는다. 사용자가 되돌린 뒤라면 비서는 그 뒤의 판본을 내야 한다.
+ *   비서는 완료로만, 모든 확인을 근거로 채워 닫는다. 근거는 판본이고, "약속한 일이 이루어졌다"는 확인에만 그 요청의
+ *   약속한 일에 대한 가장 나중 판정이 확인됨이고 그 확인 내용이 본 보고 근거도 달 수 있다. 쓰기 전체에 단 근거에는
+ *   보고 근거를 달 수 없다. 사용자가 되돌린 뒤라면 비서는 그 뒤의 근거를 내야 한다.
  * - 끝내기로 정한 요청: 그 결정을 식별자로 가리키고, 남은 확인을 모두 받아 그 사유로 닫는다.
  *   철회는 남은 확인이 없으므로 확인 없이 닫는다. 다른 이유로는 사용자가 불러도 닫을 수 없다.
  */
@@ -259,6 +262,11 @@ export function closeRequest(scope: WriteScope, input: CloseRequestInput): void 
     direct,
   );
   if (!byUser) {
+    // "약속한 일이 이루어졌다"는 확인을 채운 근거가 그 요청의 약속한 일의 판정에 맞는지 본다.
+    const outcome = filling.filled.find((done) => done.kind === "outcome_achieved");
+    if (outcome !== undefined) {
+      assertVerdictAllows(latestPromiseCheck(scope, request), outcome.evidence);
+    }
     assertNewSinceUserRevert(
       request,
       combinedEvidence(shared, ...given.map((one) => one.evidence)),

@@ -1237,15 +1237,15 @@ test("S24: 비서는 사용자 확인이나 답을 근거로 달아 끝내기로
       rejectsWith("evidence_not_allowed"),
     );
   }
-  // 보고 근거는 맡긴 일을 다루는 단계에서 더한다. 지금은 받지 않는다.
+  // 보고 근거는 사유 거두기에 달 수 없다.
   assert.throws(
     () =>
       ledger.clearEnding(verifier, {
         requestId,
         endingId,
-        evidence: [{ kind: "artifact", artifactId: "artifact-1" } as never],
+        evidence: [{ kind: "artifact", artifactId: "artifact-1" }],
       }),
-    rejectsWith("invalid_argument"),
+    rejectsWith("evidence_not_allowed"),
   );
   assert.equal(ledger.getRequest(requestId).ending?.id, endingId);
 });

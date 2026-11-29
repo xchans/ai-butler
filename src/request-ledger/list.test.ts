@@ -169,6 +169,7 @@ test("목록은 요청마다 상태, 차례, 작업별 표시, 작업 수와 끝
           resolvedAt: null,
         },
       ],
+      hasDelegatedTasks: false,
     },
   ]);
 });

@@ -66,6 +66,30 @@ function assertTimesCanMove(db: DatabaseSync): void {
   }
 }
 
+/** SQL에서 주체 하나(JSON)의 주체 키. `party.ts`의 `partyKey`와 같은 규칙이다. */
+function partyKeySql(party: string): string {
+  const field = (name: string): string => `json_extract(${party}, '$.${name}')`;
+  return `(CASE WHEN ${field("kind")} = 'user' THEN json_array('user')
+      WHEN ${field("source")} IS NOT NULL AND ${field("externalId")} IS NOT NULL
+        THEN json_array(${field("kind")}, 'id', ${field("source")}, ${field("externalId")})
+      ELSE json_array(${field("kind")}, 'name', ${field("name")}) END)`;
+}
+
+/**
+ * SQL에서 두 약속한 결과(JSON, 비어 있을 수 있음)가 같은 값인지. `value.ts`의 `sameValue("promise", …)`와 같은 규칙이다.
+ * 해 주기로 한 일이 같고, 결과를 알릴 사람들이 같은 주체들이면 이름 표기나 순서가 달라도 같다.
+ */
+function samePromiseSql(a: string, b: string): string {
+  return `((${a} IS NULL AND ${b} IS NULL) OR (${a} IS NOT NULL AND ${b} IS NOT NULL
+      AND json_extract(${a}, '$.work') IS json_extract(${b}, '$.work')
+      AND coalesce(json_array_length(${a}, '$.notify'), 0)
+          = coalesce(json_array_length(${b}, '$.notify'), 0)
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(${b}, '$.notify') AS other
+         WHERE ${partyKeySql("other.value")} NOT IN
+               (SELECT ${partyKeySql("one.value")} FROM json_each(${a}, '$.notify') AS one))))`;
+}
+
 /**
  * 스키마는 이 목록으로만 만든다. 이미 내보낸 항목은 고치지 않고, 바꿀 것은 뒤에 더한다.
  * 저장된 데이터를 옮겨야 하는 변경은 더하기 전에 먼저 묻는다.
@@ -374,6 +398,202 @@ export const MIGRATIONS: readonly Migration[] = [
         request_id TEXT NOT NULL REFERENCES requests (id),
         other_request_id TEXT NOT NULL REFERENCES requests (id),
         PRIMARY KEY (request_id, other_request_id)
+      ) STRICT;
+    `,
+  },
+  {
+    // 데이터 모델의 "delegations"와 "있던 테이블에 더하는 컬럼"(작업 21). 맡긴 범위와, 6단계의 규칙이 읽는 순번이다.
+    // 있던 줄의 순번은 변경 이력에서 복원한다. 맡긴 범위가 바뀐 순번과 사용자가 바로잡은 순번은 비워 둔다.
+    name: "맡긴 범위와 앞뒤를 가리는 순번",
+    sql: `
+      CREATE TABLE delegations (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        content TEXT NOT NULL,
+        whole INTEGER NOT NULL CHECK (whole IN (0, 1)),
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL,
+        content_seq INTEGER NOT NULL,
+        cleared_at TEXT,
+        cleared_seq INTEGER
+      ) STRICT;
+      CREATE INDEX delegations_by_request ON delegations (request_id);
+      CREATE UNIQUE INDEX delegations_valid_once ON delegations (request_id)
+        WHERE cleared_at IS NULL;
+
+      ALTER TABLE requests ADD COLUMN tasks_seq INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE requests ADD COLUMN delegation_seq INTEGER;
+      ALTER TABLE requests ADD COLUMN promise_seq INTEGER;
+
+      ALTER TABLE tasks ADD COLUMN delegation_id TEXT REFERENCES delegations (id);
+      ALTER TABLE tasks ADD COLUMN delegated_seq INTEGER;
+      ALTER TABLE tasks ADD COLUMN status_corrected_seq INTEGER;
+      ALTER TABLE tasks ADD COLUMN assignee_corrected_seq INTEGER;
+      ALTER TABLE tasks ADD COLUMN waiting_corrected_seq INTEGER;
+      ALTER TABLE tasks ADD COLUMN last_finished_seq INTEGER;
+
+      -- 마지막으로 완료나 취소로 끝난 쓰기. 지금은 되돌려진 작업도 채운다.
+      UPDATE tasks
+         SET last_finished_seq = (
+               SELECT max(write_seq) FROM changes
+                WHERE target_kind = 'task' AND target_id = tasks.id
+                  AND action IN ('completeTask', 'cancelTask')
+             );
+
+      -- 작업이 더해지거나, 옮겨 오거나 나가거나, 끝나거나 되돌려진 쓰기 가운데 가장 큰 순번. 없으면 등록한 순번이다.
+      -- 되돌린 건은 updateTask의 건 가운데 새 값에 완료나 취소(finished)를 적은 건이다.
+      -- 옮긴 건은 받는 요청에 남고, 떠난 요청은 이전 값의 requestId에 있다.
+      WITH task_changes (request_id, write_seq) AS (
+        SELECT request_id, write_seq FROM changes
+         WHERE target_kind = 'task'
+           AND (action IN ('addTask', 'completeTask', 'cancelTask',
+                           'mergeRequests', 'splitRequest', 'moveTask')
+                OR (action = 'updateTask' AND json_type(after_value, '$.finished') IS NOT NULL))
+        UNION ALL
+        SELECT json_extract(before_value, '$.requestId'), write_seq FROM changes
+         WHERE target_kind = 'task' AND action IN ('mergeRequests', 'splitRequest', 'moveTask')
+      )
+      UPDATE requests
+         SET tasks_seq = coalesce(
+               (SELECT max(write_seq) FROM task_changes WHERE task_changes.request_id = requests.id),
+               created_seq
+             );
+
+      -- 약속한 결과가 바뀐 쓰기 가운데 가장 큰 순번. 해 주기로 한 일이나 결과를 알릴 사람의 주체가 달라진 건을 센다.
+      -- 이름 표기나 순서만 다른 건은 세지 않는다. 지금의 쓰기와 같은 규칙이다.
+      -- 합치면서 가져온 것은 두 값 가운데 하나라도 있으면 센다. 쓰기가 그렇게 적기 때문이다.
+      UPDATE requests
+         SET promise_seq = (
+               SELECT max(write_seq) FROM changes
+                WHERE target_kind = 'request' AND target_id = requests.id
+                  AND json_type(after_value, '$.promise') IS NOT NULL
+                  AND CASE WHEN action = 'mergeRequests'
+                           THEN json_extract(before_value, '$.promise.value') IS NOT NULL
+                                OR json_extract(after_value, '$.promise.value') IS NOT NULL
+                           ELSE NOT ${samePromiseSql(
+                             "json_extract(before_value, '$.promise.value')",
+                             "json_extract(after_value, '$.promise.value')",
+                           )}
+                      END
+             );
+    `,
+  },
+  {
+    // 데이터 모델의 "assignments"와 "instructions, instruction_refs"(작업 22). 배정과 지시다.
+    name: "배정과 지시",
+    sql: `
+      CREATE TABLE assignments (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks (id),
+        teammate TEXT NOT NULL,
+        teammate_key TEXT NOT NULL,
+        work TEXT NOT NULL,
+        expected TEXT NOT NULL,
+        permits TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        execution TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        delegation_id TEXT NOT NULL REFERENCES delegations (id),
+        delegation_content_seq INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'ended', 'stopped')),
+        succeeds TEXT UNIQUE REFERENCES assignments (id),
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX assignments_by_task ON assignments (task_id);
+      CREATE UNIQUE INDEX assignments_active_once ON assignments (task_id)
+        WHERE status = 'active';
+
+      CREATE TABLE instructions (
+        id TEXT PRIMARY KEY,
+        assignment_id TEXT NOT NULL REFERENCES assignments (id),
+        kind TEXT NOT NULL
+          CHECK (kind IN ('first', 'answer', 'relay', 'supplement', 'status_check')),
+        content TEXT NOT NULL,
+        cited TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX instructions_by_assignment ON instructions (assignment_id, created_seq);
+      CREATE UNIQUE INDEX instructions_first_once ON instructions (assignment_id)
+        WHERE kind = 'first';
+
+      CREATE TABLE instruction_refs (
+        instruction_id TEXT NOT NULL REFERENCES instructions (id),
+        kind TEXT NOT NULL CHECK (kind IN ('answer', 'direction')),
+        ref_id TEXT NOT NULL,
+        PRIMARY KEY (instruction_id, kind, ref_id)
+      ) STRICT;
+    `,
+  },
+  {
+    // 데이터 모델의 "reports, artifacts"(작업 23). 보고와 보고 근거, 답 지시가 가리키는 보고다.
+    name: "보고와 보고 근거",
+    sql: `
+      CREATE TABLE reports (
+        id TEXT PRIMARY KEY,
+        assignment_id TEXT NOT NULL REFERENCES assignments (id),
+        kind TEXT NOT NULL CHECK (kind IN ('progress', 'question', 'result')),
+        content TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        received_seq INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX reports_by_assignment ON reports (assignment_id, received_seq);
+
+      CREATE TABLE artifacts (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL REFERENCES reports (id),
+        position INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source TEXT,
+        UNIQUE (report_id, position)
+      ) STRICT;
+
+      ALTER TABLE instructions ADD COLUMN report_id TEXT REFERENCES reports (id);
+    `,
+  },
+  {
+    // 데이터 모델의 "assignments"의 멈추는 사유와 "instructions"의 전하지 못한 표시(작업 24).
+    name: "멈추는 사유와 전하지 못한 지시",
+    sql: `
+      ALTER TABLE assignments ADD COLUMN stop_kind TEXT CHECK (stop_kind IN ('end', 'stop'));
+      ALTER TABLE assignments ADD COLUMN stop_reasons TEXT;
+      ALTER TABLE assignments ADD COLUMN stop_note TEXT;
+      ALTER TABLE assignments ADD COLUMN stop_add_permits TEXT;
+      ALTER TABLE assignments ADD COLUMN stop_requested_at TEXT;
+      ALTER TABLE assignments ADD COLUMN stop_requested_seq INTEGER;
+      ALTER TABLE assignments ADD COLUMN closed_at TEXT;
+      ALTER TABLE assignments ADD COLUMN closed_seq INTEGER;
+
+      ALTER TABLE instructions ADD COLUMN undelivered INTEGER NOT NULL DEFAULT 0
+        CHECK (undelivered IN (0, 1));
+    `,
+  },
+  {
+    // 데이터 모델의 "checks, check_evidence"(작업 25). 확인 내용과 그 확인 내용이 본 근거다.
+    name: "확인 내용",
+    sql: `
+      CREATE TABLE checks (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        task_id TEXT REFERENCES tasks (id),
+        verdict TEXT NOT NULL CHECK (verdict IN ('met', 'unmet')),
+        shortfall TEXT,
+        result_report_id TEXT REFERENCES reports (id),
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL,
+        CHECK (task_id IS NOT NULL OR result_report_id IS NULL)
+      ) STRICT;
+      CREATE INDEX checks_by_request ON checks (request_id);
+      CREATE INDEX checks_by_task ON checks (task_id);
+
+      CREATE TABLE check_evidence (
+        check_id TEXT NOT NULL REFERENCES checks (id),
+        position INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('revision', 'artifact')),
+        ref_id TEXT NOT NULL,
+        PRIMARY KEY (check_id, position)
       ) STRICT;
     `,
   },

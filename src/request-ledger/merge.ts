@@ -231,7 +231,7 @@ export function mergeRequests(scope: WriteScope, input: MergeRequestsInput): voi
     taken.includes("promise") &&
     (readValue(into, "promise").value !== null || readValue(from, "promise").value !== null)
   ) {
-    columns.push(["promise_work_seq", scope.seq]);
+    columns.push(["promise_work_seq", scope.seq], ["promise_seq", scope.seq]);
   }
   if (moved.tasks.length + moved.links.length > 0) {
     columns.push(["added_seq", scope.seq]);

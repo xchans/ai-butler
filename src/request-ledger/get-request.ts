@@ -1,6 +1,9 @@
 // 요청 하나를 조회한다. 요청의 값과 거기 딸린 것, 변경 이력을 함께 돌려준다.
 // 쓰기를 더하는 작업이 자기가 더한 것을 여기에 함께 더한다.
+import { type ArtifactView, type AssignmentView, assignmentView } from "./assignment.ts";
+import { dbReader } from "./assignment-status.ts";
 import { type Row, readChanges } from "./changes.ts";
+import type { CheckVerdict } from "./check.ts";
 import {
   type ClosedReason,
   type ConfirmationKind,
@@ -95,7 +98,8 @@ export type LinkView = {
 export type EvidenceView =
   | { readonly kind: "revision"; readonly revision: RevisionView }
   | { readonly kind: "user_confirmation" }
-  | { readonly kind: "answer"; readonly openItemId: string; readonly answer: string | null };
+  | { readonly kind: "answer"; readonly openItemId: string; readonly answer: string | null }
+  | { readonly kind: "artifact"; readonly artifact: ArtifactView };
 
 /** 완료나 취소를 쓴 내용. */
 export type FinishView = {
@@ -141,6 +145,53 @@ export type TaskView = {
   readonly userTurn: UserTurn | null;
   /** 사용자가 이 요청으로 옮긴 작업인지. 사용자가 합치거나 나누면서 옮긴 작업도 그렇다. 비서가 옮길 수 없다. */
   readonly userPlaced: boolean;
+  /** 맡긴 작업이면 따르는 맡긴 범위. 맡긴 작업이 아니면 null. */
+  readonly delegationId: string | null;
+  /** 할 일이 마지막으로 바뀐 쓰기 순번. 더한 쓰기도 센다. */
+  readonly workSeq: number;
+  /** 마지막으로 완료나 취소로 끝난 쓰기 순번. 되돌려도 남는다. 끝난 적이 없으면 null. */
+  readonly lastFinishedSeq: number | null;
+};
+
+/** 맡긴 범위. */
+export type DelegationView = {
+  readonly id: string;
+  /** 맡긴 요청. 그 요청이 합쳐져도 바뀌지 않는다. */
+  readonly requestId: string;
+  /** 무엇까지 맡겼는지 적은 내용. */
+  readonly content: string;
+  /** 요청 전체를 맡겼는지. */
+  readonly whole: boolean;
+  readonly createdAt: string;
+  readonly createdSeq: number;
+  /** 내용이 마지막으로 바뀐 쓰기 순번. */
+  readonly contentSeq: number;
+  /** 거뒀는지와 거둔 시각, 쓰기 순번. */
+  readonly cleared: boolean;
+  readonly clearedAt: string | null;
+  readonly clearedSeq: number | null;
+};
+
+/** 확인 내용. 보고와 구분되어 조회된다. */
+export type CheckView = {
+  readonly id: string;
+  /** 남긴 요청. 합쳐 온 요청의 약속한 일에 대한 것이면 그 요청이다. */
+  readonly requestId: string;
+  /** 대상인 작업. 약속한 일에 대한 것이면 null. */
+  readonly taskId: string | null;
+  readonly verdict: CheckVerdict;
+  readonly shortfall: string | null;
+  /** 본 근거. 판단할 때 본 내용으로 나온다. */
+  readonly evidence: readonly EvidenceView[];
+  /** 대상으로 삼은 결과 보고. */
+  readonly resultReportId: string | null;
+  readonly createdAt: string;
+  readonly createdSeq: number;
+  /**
+   * 판정으로 세는지. 작업의 할 일이나 요청의 해 주기로 한 일이 바뀌기 전에 남긴 것과, 합쳐 온 요청의 약속한 일에 대한
+   * 것은 세지 않는다. 판정은 세는 것 가운데 가장 나중 것이다.
+   */
+  readonly counted: boolean;
 };
 
 /** 걸려 있는 보류 하나. */
@@ -294,6 +345,25 @@ export type RequestView = {
   readonly records: readonly RecordView[];
   readonly openItems: readonly OpenItemView[];
   readonly materials: readonly MaterialView[];
+  /** 요청의 작업이 마지막으로 바뀐 쓰기 순번. 더해지거나, 옮겨 오거나 나가거나, 끝나거나 되돌려진 것이다. */
+  readonly tasksSeq: number;
+  /** 맡긴 범위가 마지막으로 바뀐 쓰기 순번. 바뀐 적이 없으면 null. */
+  readonly delegationSeq: number | null;
+  /** 약속한 결과가 마지막으로 바뀐 쓰기 순번. 해 주기로 한 일이든 결과를 알릴 사람이든 센다. */
+  readonly promiseSeq: number | null;
+  /** 해 주기로 한 일이 마지막으로 바뀐 쓰기 순번. 그 전의 확인 내용은 판정으로 세지 않는다. */
+  readonly promiseWorkSeq: number | null;
+  /** 이 요청이 스스로 갖는 유효한 맡긴 범위. 없으면 null. */
+  readonly delegation: DelegationView | null;
+  /**
+   * 이 요청과 관련된 맡긴 범위들. 이 요청과 이 요청으로 합쳐진 요청의 것, 이 요청의 작업이 따르는 것이다.
+   * 거둔 것도 거뒀다는 표시와 함께 나온다. 맡긴 순서다.
+   */
+  readonly delegations: readonly DelegationView[];
+  /** 이 요청에 지금 있는 작업의 배정들. 끝났거나 중단된 것도 나온다. 만든 순서다. */
+  readonly assignments: readonly AssignmentView[];
+  /** 이 요청에 지금 있는 작업과 이 요청(합쳐 온 요청 포함)의 약속한 일에 대한 확인 내용. 남긴 순서다. */
+  readonly checks: readonly CheckView[];
   /** 이 요청의 변경 이력. 순번 순서다. */
   readonly changes: readonly Change[];
   /**
@@ -340,6 +410,10 @@ function evidenceViews(db: LedgerDb, refs: readonly EvidenceRef[]): EvidenceView
     if (ref.kind === "answer") {
       const openItem = db.prepare("SELECT answer FROM open_items WHERE id = ?").get(ref.openItemId);
       return { kind: "answer", openItemId: ref.openItemId, answer: nullableText(openItem?.answer) };
+    }
+    if (ref.kind === "artifact") {
+      // 보고 근거도 고치거나 지우지 않으므로 판단할 때 본 내용이 그대로 나온다.
+      return { kind: "artifact", artifact: artifactView(db, ref.artifactId) };
     }
     return { kind: "user_confirmation" };
   });
@@ -439,7 +513,86 @@ function taskView(
     turn: standing.turn,
     userTurn: readUserTurn(row),
     userPlaced: row.user_placed === 1,
+    delegationId: nullableText(row.delegation_id),
+    workSeq: Number(row.work_seq),
+    lastFinishedSeq: typeof row.last_finished_seq === "number" ? row.last_finished_seq : null,
   };
+}
+
+function artifactView(db: LedgerDb, artifactId: string): ArtifactView {
+  const row = db
+    .prepare(
+      `SELECT artifacts.*, reports.received_at
+         FROM artifacts JOIN reports ON reports.id = artifacts.report_id
+        WHERE artifacts.id = ?`,
+    )
+    .get(artifactId) as Row;
+  return {
+    id: String(row.id),
+    reportId: String(row.report_id),
+    title: String(row.title),
+    content: String(row.content),
+    source: nullableText(row.source),
+    receivedAt: String(row.received_at),
+  };
+}
+
+export function delegationView(row: Row): DelegationView {
+  return {
+    id: String(row.id),
+    requestId: String(row.request_id),
+    content: String(row.content),
+    whole: row.whole === 1,
+    createdAt: String(row.created_at),
+    createdSeq: Number(row.created_seq),
+    contentSeq: Number(row.content_seq),
+    cleared: row.cleared_at !== null,
+    clearedAt: nullableText(row.cleared_at),
+    clearedSeq: typeof row.cleared_seq === "number" ? row.cleared_seq : null,
+  };
+}
+
+/** 요청의 확인 내용들. 판정으로 세는지를 함께 계산한다. */
+function checkViews(db: LedgerDb, request: Row): CheckView[] {
+  const id = String(request.id);
+  const rows = db
+    .prepare(
+      `SELECT checks.*, tasks.work_seq AS task_work_seq FROM checks
+         LEFT JOIN tasks ON tasks.id = checks.task_id
+        WHERE checks.task_id IN (SELECT id FROM tasks WHERE request_id = ?1)
+           OR (checks.task_id IS NULL AND checks.request_id IN (${WITH_MERGED}))
+        ORDER BY checks.created_seq, checks.rowid`,
+    )
+    .all(id);
+  const promiseWorkSeq =
+    typeof request.promise_work_seq === "number" ? request.promise_work_seq : 0;
+  return rows.map((row) => {
+    const evidence = db
+      .prepare("SELECT kind, ref_id FROM check_evidence WHERE check_id = ? ORDER BY position")
+      .all(String(row.id))
+      .map(
+        (seen): EvidenceRef =>
+          seen.kind === "revision"
+            ? { kind: "revision", revisionId: String(seen.ref_id) }
+            : { kind: "artifact", artifactId: String(seen.ref_id) },
+      );
+    const taskId = nullableText(row.task_id);
+    return {
+      id: String(row.id),
+      requestId: String(row.request_id),
+      taskId,
+      verdict: row.verdict as CheckVerdict,
+      shortfall: nullableText(row.shortfall),
+      evidence: evidenceViews(db, evidence),
+      resultReportId: nullableText(row.result_report_id),
+      createdAt: String(row.created_at),
+      createdSeq: Number(row.created_seq),
+      counted:
+        taskId === null
+          ? row.request_id === id && Number(row.created_seq) > promiseWorkSeq
+          : Number(row.created_seq) > Number(row.task_work_seq),
+    };
+  });
 }
 
 export function holdView(row: Row): HoldView {
@@ -488,6 +641,24 @@ const REQUEST_CHANGES = `
   OR (target_kind = 'open_item' AND target_id IN (SELECT id FROM open_items WHERE request_id = ?1))
   OR (target_kind = 'notice' AND target_id IN (SELECT id FROM notices WHERE request_id = ?1))
   OR (target_kind = 'material' AND target_id IN (SELECT id FROM materials WHERE request_id = ?1))
+  OR (target_kind = 'delegation' AND target_id IN
+        (SELECT delegation_id FROM tasks WHERE request_id = ?1 AND delegation_id IS NOT NULL))
+  OR (target_kind = 'assignment' AND target_id IN
+        (SELECT assignments.id FROM assignments JOIN tasks ON tasks.id = assignments.task_id
+          WHERE tasks.request_id = ?1))
+  OR (target_kind = 'instruction' AND target_id IN
+        (SELECT instructions.id FROM instructions
+           JOIN assignments ON assignments.id = instructions.assignment_id
+           JOIN tasks ON tasks.id = assignments.task_id
+          WHERE tasks.request_id = ?1))
+  OR (target_kind = 'report' AND target_id IN
+        (SELECT reports.id FROM reports
+           JOIN assignments ON assignments.id = reports.assignment_id
+           JOIN tasks ON tasks.id = assignments.task_id
+          WHERE tasks.request_id = ?1))
+  OR (target_kind = 'check' AND target_id IN
+        (SELECT checks.id FROM checks JOIN tasks ON tasks.id = checks.task_id
+          WHERE tasks.request_id = ?1))
 `;
 
 /** 변경 이력에 근거로 달린 판본들을 처음 달린 순서로 찾아 내용과 함께 돌려준다. */
@@ -618,6 +789,28 @@ function readRequest(db: LedgerDb, requestId: string): RequestView {
         checkedAt: String(material.checked_at),
       }),
     ),
+    tasksSeq: Number(row.tasks_seq),
+    delegationSeq: typeof row.delegation_seq === "number" ? row.delegation_seq : null,
+    promiseSeq: typeof row.promise_seq === "number" ? row.promise_seq : null,
+    promiseWorkSeq: typeof row.promise_work_seq === "number" ? row.promise_work_seq : null,
+    delegation: (() => {
+      const own = db
+        .prepare("SELECT * FROM delegations WHERE request_id = ? AND cleared_at IS NULL")
+        .get(id);
+      return own === undefined ? null : delegationView(own);
+    })(),
+    delegations: all(
+      `SELECT * FROM delegations
+        WHERE request_id IN (${WITH_MERGED})
+           OR id IN (SELECT delegation_id FROM tasks WHERE request_id = ?1)
+        ORDER BY created_seq, rowid`,
+    ).map(delegationView),
+    assignments: all(
+      `SELECT assignments.* FROM assignments JOIN tasks ON tasks.id = assignments.task_id
+        WHERE tasks.request_id = ?
+        ORDER BY assignments.created_seq, assignments.rowid`,
+    ).map((assignment) => assignmentView(dbReader(db), assignment)),
+    checks: checkViews(db, row),
     changes,
     evidenceRevisions: citedRevisions(db, changes),
   };

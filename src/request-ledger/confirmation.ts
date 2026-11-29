@@ -153,7 +153,10 @@ export function slotName(slot: ConfirmationSlot): string {
 export function checkedConfirmation(scope: WriteScope, value: unknown): GivenConfirmation {
   const fields = checkedFields(value, "확인", ["confirmation", "party", "evidence"]);
   const kind = oneOf(fields.confirmation, "확인(confirmation)", CONFIRMATION_KINDS);
-  const evidence = checkedEvidence(scope, fields.evidence);
+  // 보고 근거는 "약속한 일이 이루어졌다"는 확인에만 직접 달 수 있다.
+  const evidence = checkedEvidence(scope, fields.evidence, {
+    artifacts: kind === "outcome_achieved",
+  });
   if (kind !== PER_PARTY) {
     if (fields.party !== undefined) {
       throw new LedgerError(
@@ -175,9 +178,11 @@ export function checkedConfirmation(scope: WriteScope, value: unknown): GivenCon
 
 /**
  * 확인 하나를 채운 모습을 만든다. `evidence`는 그 확인을 채우는 근거로 고른 것이다.
- * - 비서는 판본으로만 채운다. "정했다"는 확인은 사용자만 채운다.
- * - 사용자가 판본만 내어 채운 확인은 근거로 채운 확인이다.
- * - 사용자가 판본 없이 냈거나, 사용자 확인이나 확인할 사항의 답이 든 확인은 사용자 확인이다.
+ * - 비서는 근거로만 채운다. 근거는 판본이고, "약속한 일이 이루어졌다"는 확인에만 보고 근거도 쓸 수 있다(그 판정의
+ *   조건은 `assertVerdictAllows`가 본다). "정했다"는 확인은 사용자만 채운다.
+ * - 사용자가 판본이나 보고 근거만 내어 채운 확인은 근거로 채운 확인이다. 보고 근거는 "약속한 일이 이루어졌다"는
+ *   확인에만 낼 수 있다(`checkedConfirmation`).
+ * - 사용자가 판본도 보고 근거도 없이 냈거나, 사용자 확인이나 확인할 사항의 답이 든 확인은 사용자 확인이다.
  * - "정했다"는 확인은 사용자의 결정이므로 판본을 함께 내도 사용자 확인이다.
  * - 사용자가 끝났다고 직접 표시해 채우는 확인(`direct`)은 모두 사용자 확인이다. 직접 표시는 사용자가 완료로 닫으면서
  *   확인과 근거를 하나도 내지 않은 경우뿐이어서, 이 확인에 드는 근거는 답하면서 닫을 때의 그 답밖에 없다.
@@ -200,7 +205,8 @@ function filledConfirmation(
     if (slot.kind === "user_decided") {
       throw new LedgerError("requires_user", '"정했다"는 확인은 사용자만 채운다');
     }
-    if (evidence.revisions.length === 0) {
+    // 판본이 있어야 한다. "약속한 일이 이루어졌다"는 확인은 조건을 채운 보고 근거로도 채운다.
+    if (evidence.revisions.length + evidence.artifacts.length === 0) {
       throw new LedgerError(
         "evidence_required",
         `비서는 근거 판본 없이 확인을 채울 수 없다 (${slotName(slot)})`,
@@ -216,7 +222,12 @@ function filledConfirmation(
   const stated = evidence.refs.some((ref) => ref.kind === "user_confirmation");
   const answered = evidence.refs.some((ref) => ref.kind === "answer");
   const byWord = stated || answered;
-  if (!direct && slot.kind !== "user_decided" && !byWord && evidence.revisions.length > 0) {
+  if (
+    !direct &&
+    slot.kind !== "user_decided" &&
+    !byWord &&
+    evidence.revisions.length + evidence.artifacts.length > 0
+  ) {
     return {
       ...base,
       filledBy: "evidence",

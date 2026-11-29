@@ -121,7 +121,8 @@ export type LedgerErrorCode =
   /** 사용자의 결정이나 직접 확인이 든 사유나 닫힘을 비서가 거두거나 다시 열려 했다 */
   | "user_decision_protected"
   /**
-   * 다른 요청에 합쳐진 요청의 식별자로 쓰려 했다. 합쳐진 요청에는 쓸 수 없다.
+   * 다른 요청에 합쳐진 요청의 식별자로 쓰려 했거나, 합쳐진 요청의 맡긴 범위를 요청 전체로 바꾸려 했다
+   * (요청 식별자를 보내지 않아도 생긴다). 합쳐진 요청에는 쓸 수 없다.
    * 지금의 요청(끝까지 따라간 것)은 오류의 `mergedInto`에 있다
    */
   | "request_merged"
@@ -151,7 +152,57 @@ export type LedgerErrorCode =
   /** 합치려는 두 요청 양쪽에 사용자 지정이 걸려 있고 값이 다르다. 그 값은 `fields`에 있다 */
   | "user_set_conflict"
   /** 옮기려는 작업과 남는 작업 사이에 선후 관계가 있다. 선후 관계를 지우거나 함께 옮긴다 */
-  | "dependency_blocks_move";
+  | "dependency_blocks_move"
+  /** 가리킨 맡긴 범위가 없다 */
+  | "delegation_not_found"
+  /** 가리킨 맡긴 범위를 이미 거뒀다 */
+  | "delegation_cleared"
+  /** 요청이 스스로 갖는 유효한 맡긴 범위가 이미 있다. 식별자로 가리켜 바꾼다 */
+  | "delegation_exists"
+  /** 요청 전체를 맡긴 요청이 아닌데 맡긴 범위 안의 작업이라고 밝혀 작업을 더하려 했다 */
+  | "delegation_not_whole"
+  /** 담당이 사용자인 작업을 맡긴 범위 안의 작업이라고 밝혀 더하려 했다 */
+  | "delegated_task_user_assigned"
+  /** 맡긴 범위에 고를 수 없는 작업이다. 그 범위의 요청에 있지도, 그 범위를 따르지도 않는다 */
+  | "task_not_selectable"
+  /** 판단할 때 본 맡긴 범위나 그 내용의 순번이 그 작업이 지금 따르는 것과 다르다 */
+  | "delegation_mismatch"
+  /** 배정을 만들 수 없는 작업이다. 이어 갈 수 없는 사유는 `fields`에 있다 */
+  | "assignment_blocked"
+  /** 그 작업에 진행 중인 배정이 이미 있다 */
+  | "assignment_active"
+  /** 가리킨 배정이 없다 */
+  | "assignment_not_found"
+  /** 같은 식별자의 배정이 다른 작업의 것이다 */
+  | "assignment_conflict"
+  /** 이어받을 수 없는 배정이다. 다른 작업의 배정, 진행 중인 배정, 이미 다른 배정이 이어받은 배정이 그렇다 */
+  | "succession_invalid"
+  /** 배정에 처음 지시가 없다 */
+  | "first_instruction_required"
+  /** 진행 중이 아닌(끝났거나 중단된) 배정이다 */
+  | "assignment_not_active"
+  /** 멈추는 사유가 적힌 배정에는 지시를 더할 수 없다 */
+  | "stop_requested"
+  /** 이어 갈 수 없는 배정에는 지시를 더할 수 없다. 사유는 `fields`에 있다 */
+  | "assignment_unresumable"
+  /** 가리킨 보고가 없다 */
+  | "report_not_found"
+  /** 같은 id의 보고가 이미 있는데 배정이나 내용이 다르다 */
+  | "report_conflict"
+  /** 가리킨 보고가 그 배정이나 그 배정이 이어받은 배정의 보고가 아니다 */
+  | "report_unrelated"
+  /** 멈추는 사유가 적히지 않은 배정을 끝내거나 중단하려 했다 */
+  | "stop_not_requested"
+  /** 적힌 멈추는 사유의 종류와 다르게 끝내거나 중단하려 했다 */
+  | "stop_kind_mismatch"
+  /** 그 배정의 지시가 아니다 */
+  | "instruction_not_in_assignment"
+  /** 대상으로 삼은 결과 보고가 그 작업의 배정에 온 결과 보고가 아니거나, 약속한 일에 대한 확인 내용에 적었다 */
+  | "result_report_invalid"
+  /** 보고 근거를 달 수 있는 조건을 채우지 않았다. 그 대상의 가장 나중 판정이 확인됨이고 그 확인 내용이 본 근거여야 한다 */
+  | "artifact_unchecked"
+  /** 가장 나중 판정이 부족인데 그 확인 내용이 본 근거만 달았다 */
+  | "check_unmet";
 
 /** 계약을 어긴 호출에 던지는 오류. 거부된 쓰기는 아무것도 바꾸지 않는다. */
 export class LedgerError extends Error {

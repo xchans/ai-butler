@@ -173,6 +173,9 @@ export function insertRequest(
     ["added_seq", scope.seq],
     ["title_written_seq", scope.seq],
     ["promise_work_seq", states.get("promise")?.value == null ? null : scope.seq],
+    // 작업이 바뀐 순번은 등록한 순번에서 시작한다. 같은 쓰기로 옮겨 온 작업도 같은 순번이다.
+    ["tasks_seq", scope.seq],
+    ["promise_seq", states.get("promise")?.value == null ? null : scope.seq],
   ];
   const values: { [key: string]: JsonValue } = {};
   for (const name of REQUEST_VALUE_NAMES) {
@@ -343,6 +346,11 @@ function writeRequestValues(scope: WriteScope, writes: ValueWrites): void {
   const promise = changed.get("promise");
   if (promise && promisedWork(promise.before.value) !== promisedWork(promise.after.value)) {
     columns.push(["promise_work_seq", scope.seq]);
+  }
+  // 약속한 결과가 바뀐 순번. 해 주기로 한 일이나 결과를 알릴 사람의 주체가 달라진 쓰기에서만 바뀐다.
+  // 이름 표기나 순서만 다른 쓰기는 같은 값이므로 세지 않는다.
+  if (promise && !sameValue("promise", promise.before.value, promise.after.value)) {
+    columns.push(["promise_seq", scope.seq]);
   }
   if (decided) {
     columns.push(["undecided", 0]);

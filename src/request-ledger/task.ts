@@ -1,5 +1,7 @@
 // 작업을 더하고, 작업의 값(할 일, 상태, 담당, 대기 대상, 선후 관계)을 쓰고, 완료와 취소를 표시한다.
 import type { Row, WriteScope } from "./changes.ts";
+import { assertVerdictAllows, latestTaskCheck } from "./check.ts";
+import { delegationForNewTask, touchDelegation } from "./delegation.ts";
 import { assertDependencies, dependenciesOf, replaceDependencies } from "./dependency.ts";
 import { LedgerError } from "./errors.ts";
 import {
@@ -8,6 +10,7 @@ import {
   evidenceJson,
   FINISH_EVIDENCE_SQL,
   finishAction,
+  NO_EVIDENCE,
   overruledIds,
   timedEvidence,
 } from "./evidence.ts";
@@ -44,6 +47,11 @@ export type AddTaskInput = WriteGrounds & {
   readonly waitingFor?: WaitingForInput | null;
   /** 먼저 끝나야 하는 작업들. 같은 요청의 작업이어야 한다. */
   readonly dependsOn?: readonly string[];
+  /**
+   * 맡긴 범위 안의 작업이라고 밝혀 맡긴 작업으로 더한다. 비서의 쓰기에만, 요청 전체를 맡긴 요청에서만 받는다.
+   * 담당이 사용자인 작업은 그렇게 더할 수 없다.
+   */
+  readonly delegated?: boolean;
 };
 
 export type AddTaskResult = { readonly id: string };
@@ -88,6 +96,11 @@ type FactState = {
   readonly value: string | null;
   /** 사용자가 그 값을 마지막으로 바로잡은 시각. */
   readonly correctedAt: string | null;
+  /**
+   * 사용자가 그 값을 마지막으로 바로잡은 쓰기 순번. 맡기기 전에 바로잡은 값인지 시각이 아니라 순번으로 가린다.
+   * 6단계 전에 바로잡은 값은 비어 있다. 변경 이력에는 적지 않는다.
+   */
+  readonly correctedSeq: number | null;
   /** 그 값에 마지막으로 반영된 근거의 시각. */
   readonly evidenceAt: string | null;
 };
@@ -118,14 +131,19 @@ function readFact(row: Row, name: FactName): FactState {
         ? waitingValue(row.waiting_for, row.waiting_what)
         : ((row[column] as string | null) ?? null),
     correctedAt: (row[`${column}_corrected_at`] as string | null) ?? null,
+    correctedSeq:
+      typeof row[`${column}_corrected_seq`] === "number"
+        ? Number(row[`${column}_corrected_seq`])
+        : null,
     evidenceAt: (row[`${column}_evidence_at`] as string | null) ?? null,
   };
 }
 
-function factColumns(name: FactName, state: FactState): [string, string | null][] {
+function factColumns(name: FactName, state: FactState): [string, string | number | null][] {
   const column = FACT_COLUMNS[name];
-  const times: [string, string | null][] = [
+  const times: [string, string | number | null][] = [
     [`${column}_corrected_at`, state.correctedAt],
+    [`${column}_corrected_seq`, state.correctedSeq],
     [`${column}_evidence_at`, state.evidenceAt],
   ];
   if (name !== "waitingFor") {
@@ -173,20 +191,27 @@ function sameFact(a: FactState, b: FactState): boolean {
   return a.value === b.value && a.correctedAt === b.correctedAt && a.evidenceAt === b.evidenceAt;
 }
 
-/** 사용자가 값을 쓰면 그 시점의 값으로 바로 반영하고, 값이 같아도 바로잡은 시각이 지금으로 바뀐다. */
+/** 사용자가 값을 쓰면 그 시점의 값으로 바로 반영하고, 값이 같아도 바로잡은 시각과 순번이 지금으로 바뀐다. */
 function userCorrects(
+  scope: WriteScope,
   current: FactState,
   value: string | null,
-  at: string,
   evidence: CheckedEvidence,
 ): FactState {
-  return { value, correctedAt: at, evidenceAt: evidence.latestAt ?? current.evidenceAt };
+  return {
+    value,
+    correctedAt: scope.at,
+    correctedSeq: scope.seq,
+    evidenceAt: evidence.latestAt ?? current.evidenceAt,
+  };
 }
 
 /**
  * 비서가 값을 쓸 때의 규칙. 사용자가 바로잡은 값은 나중 판본을 근거로 달았을 때만 바꿀 수 있다.
+ * `freed`이면 맡긴 데 따라 근거 없이 바꿀 수 있는 값이다(맡기기 전에 바로잡은 값).
  * 지금 값과 같은 값도 같은 조건을 보고, 조건을 못 채우면 거부하지 않고 건너뛴다(undefined).
  * 같은 주체를 이름 표기만 다르게 쓴 것도 같은 값이어서, 건너뛸 때는 표기도 바꾸지 않는다.
+ * 바로잡은 시각과 순번은 그대로 둔다. 완료와 취소의 검사가 그 시각을 계속 쓴다.
  */
 function assistantWrites(
   name: FactName,
@@ -194,8 +219,10 @@ function assistantWrites(
   value: string | null,
   evidence: CheckedEvidence,
   rejected: FactName[],
+  freed = false,
 ): FactState | undefined {
   const allowed =
+    freed ||
     current.correctedAt === null ||
     hasLaterRevision(evidence.revisionTimes, current.correctedAt, current.evidenceAt);
   if (!allowed) {
@@ -207,8 +234,25 @@ function assistantWrites(
   return {
     value,
     correctedAt: current.correctedAt,
+    correctedSeq: current.correctedSeq,
     evidenceAt: evidence.latestAt ?? current.evidenceAt,
   };
+}
+
+/**
+ * 맡긴 데 따라 비서가 근거 없이 바꿀 수 있는 값인지. 맡긴 작업이고, 사용자가 그 값을 맡기기 전에(또는 6단계 전에)
+ * 바로잡았거나 바로잡은 적이 없는 값이다. 맡긴 뒤에 다시 바로잡은 값은 다시 지켜진다. 앞뒤는 쓰기 순번으로 가린다.
+ * 상태는 할 일, 진행 중, 대기 사이에서 옮길 때만 해당한다. 완료와 취소, 되돌리기의 조건은 맡겨도 그대로다.
+ */
+function freedByDelegation(row: Row, name: FactName): boolean {
+  if (typeof row.delegated_seq !== "number") {
+    return false;
+  }
+  if (name === "status" && isFinished(row.status)) {
+    return false;
+  }
+  const corrected = row[`${FACT_COLUMNS[name]}_corrected_seq`];
+  return typeof corrected !== "number" || corrected < row.delegated_seq;
 }
 
 function rejectCorrected(rejected: readonly FactName[]): void {
@@ -284,9 +328,16 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
     "assignee",
     "waitingFor",
     "dependsOn",
+    "delegated",
     "evidence",
   ]);
   const requestId = String(existingRequest(scope, fields.requestId).id);
+  if (fields.delegated !== undefined && typeof fields.delegated !== "boolean") {
+    throw new LedgerError(
+      "invalid_argument",
+      "맡긴 범위 안의 작업인지(delegated)는 true나 false다",
+    );
+  }
   const evidence = checkedEvidence(scope, fields.evidence);
   const work = requiredText(fields.work, "할 일(work)");
   const status = fields.status === undefined ? "todo" : checkedUnfinishedStatus(fields.status);
@@ -296,17 +347,23 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
   const waitingFor = waitingForStatus(status, givenWaiting, null);
   const dependsOn = distinctTexts(fields.dependsOn, "먼저 끝나야 하는 작업(dependsOn)");
   assertDependencies(scope, requestId, null, dependsOn);
+  const delegationId =
+    fields.delegated === true ? delegationForNewTask(scope, requestId, assignee) : null;
 
   /**
    * 처음 정하는 값의 상태. 적지 않은 값에는 바로잡은 시각도 반영된 근거도 없다.
    * null로 명시해 비운 값은 정한 값이다. 적지 않은 것과 구별해, 그 결정의 근거 시각을 적는다.
    * 상태는 적지 않아도 할 일로 정해지므로 언제나 정한 값이다.
    */
-  const first = (value: string | null, given: unknown, decided: boolean): FactState => ({
-    value,
-    correctedAt: scope.actor.kind === "user" && given !== undefined ? scope.at : null,
-    evidenceAt: decided ? evidence.latestAt : null,
-  });
+  const first = (value: string | null, given: unknown, decided: boolean): FactState => {
+    const corrected = scope.actor.kind === "user" && given !== undefined;
+    return {
+      value,
+      correctedAt: corrected ? scope.at : null,
+      correctedSeq: corrected ? scope.seq : null,
+      evidenceAt: decided ? evidence.latestAt : null,
+    };
+  };
   const facts: Record<FactName, FactState> = {
     status: first(status, fields.status, true),
     assignee: first(assignee, fields.assignee, fields.assignee !== undefined),
@@ -323,6 +380,8 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
     ...factColumns("status", facts.status),
     ...factColumns("assignee", facts.assignee),
     ...factColumns("waitingFor", facts.waitingFor),
+    ["delegation_id", delegationId],
+    ["delegated_seq", delegationId === null ? null : scope.seq],
   ];
   scope.run(
     `INSERT INTO tasks (${columns.map(([column]) => column).join(", ")})
@@ -330,8 +389,16 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
     ...columns.map(([, value]) => value),
   );
   replaceDependencies(scope, id, dependsOn);
-  // 제목을 마지막으로 쓴 뒤에 작업이 더해졌는지 가리는 데 쓴다.
-  scope.run("UPDATE requests SET added_seq = ? WHERE id = ?", scope.seq, requestId);
+  // 제목을 마지막으로 쓴 뒤에 작업이 더해졌는지 가리는 데 쓴다. 요청의 작업이 바뀐 순번도 이 쓰기다.
+  scope.run(
+    "UPDATE requests SET added_seq = ?1, tasks_seq = ?1 WHERE id = ?2",
+    scope.seq,
+    requestId,
+  );
+  if (delegationId !== null) {
+    // 맡긴 작업이 늘었다.
+    touchDelegation(scope, [requestId]);
+  }
   scope.record({
     target: { kind: "task", id },
     requestId,
@@ -343,10 +410,30 @@ export function addTask(scope: WriteScope, input: AddTaskInput): AddTaskResult {
       assignee: factSnapshot("assignee", facts.assignee),
       waitingFor: factSnapshot("waitingFor", facts.waitingFor),
       dependsOn,
+      ...(delegationId === null ? {} : { delegationId }),
     },
     evidence: evidenceJson(evidence),
   });
   return { id };
+}
+
+/**
+ * 배정을 만들면서 작업의 담당을 그 팀원으로 쓴다. 맡긴 작업에만 배정이 만들어지므로 사용자가 맡긴 뒤에 바로잡은
+ * 담당은 없다(사용자가 담당을 바로잡으면 맡긴 작업에서 빠진다). 바로잡은 시각과 순번, 반영된 근거는 그대로 둔다.
+ * 같은 주체이면 바꾸지 않는다. 바꿨으면 작업의 변경 이력을 한 건 남긴다.
+ */
+export function assignTeammate(scope: WriteScope, row: Row, teammate: Party): void {
+  const before = readFact(row, "assignee");
+  const value = JSON.stringify(teammate);
+  if (sameFactValue("assignee", before.value, value)) {
+    return;
+  }
+  saveTask(
+    scope,
+    row,
+    { facts: new Map([["assignee", { before, after: { ...before, value } }]]) },
+    NO_EVIDENCE,
+  );
 }
 
 function readFinish(row: Row): FinishState | null {
@@ -396,6 +483,8 @@ function saveTask(
     readonly overruled?: { before: readonly EvidenceRef[]; after: readonly EvidenceRef[] };
     /** 이 쓰기로 풀리는, 사용자가 정한 차례. 풀리는 것이 없으면 null. */
     readonly releasedTurn?: UserTurn | null;
+    /** 사용자가 담당을 바로잡아 맡긴 작업에서 빠지는지. */
+    readonly leavesDelegation?: boolean;
   },
   evidence: CheckedEvidence,
 ): void {
@@ -427,8 +516,21 @@ function saveTask(
       ["finished_seq", finish === null ? null : scope.seq],
       ["cancel_reason", finish?.reason ?? null],
     );
+    // 마지막으로 끝난 순번은 되돌려도 비우지 않는다.
+    if (finish !== null) {
+      columns.push(["last_finished_seq", scope.seq]);
+    }
     before.finished = finishSnapshot(readFinish(row));
     after.finished = finishSnapshot(finish);
+    // 끝나거나 되돌려진 것은 요청의 작업이 바뀐 것이다.
+    scope.run("UPDATE requests SET tasks_seq = ? WHERE id = ?", scope.seq, String(row.request_id));
+  }
+  if (changes.leavesDelegation === true && row.delegation_id !== null) {
+    columns.push(["delegation_id", null], ["delegated_seq", null]);
+    before.delegationId = String(row.delegation_id);
+    after.delegationId = null;
+    // 맡긴 작업이 줄었다.
+    touchDelegation(scope, [String(row.request_id)]);
   }
   if (changes.overruled !== undefined) {
     columns.push(["overruled_evidence", JSON.stringify(changes.overruled.after)]);
@@ -531,10 +633,17 @@ export function updateTask(scope: WriteScope, input: UpdateTaskInput): void {
   for (const [name, value] of written) {
     const before = current[name];
     if (byUser) {
-      facts.set(name, { before, after: userCorrects(before, value, scope.at, evidence) });
+      facts.set(name, { before, after: userCorrects(scope, before, value, evidence) });
       continue;
     }
-    const after = assistantWrites(name, before, value, evidence, rejected);
+    const after = assistantWrites(
+      name,
+      before,
+      value,
+      evidence,
+      rejected,
+      freedByDelegation(row, name),
+    );
     if (after !== undefined && !sameFact(before, after)) {
       facts.set(name, { before, after });
     }
@@ -597,6 +706,8 @@ export function updateTask(scope: WriteScope, input: UpdateTaskInput): void {
       ...(reverted ? { finish: null } : {}),
       ...(overruled ? { overruled } : {}),
       releasedTurn,
+      // 사용자가 담당을 바로잡으면 맡긴 작업에서 빠진다. 같은 담당을 다시 적어도 바로잡은 것이다.
+      leavesDelegation: byUser && facts.has("assignee"),
     },
     evidence,
   );
@@ -619,7 +730,7 @@ function finishTask(
     facts.set(name, {
       before,
       after: byUser
-        ? userCorrects(before, value, scope.at, evidence)
+        ? userCorrects(scope, before, value, evidence)
         : { ...before, value, evidenceAt: evidence.latestAt ?? before.evidenceAt },
     });
   };
@@ -675,11 +786,15 @@ function assistantClearsWaiting(row: Row, evidence: CheckedEvidence, rejected: F
 export function completeTask(scope: WriteScope, input: CompleteTaskInput): void {
   const fields = checkedFields(input, "completeTask의 인자", ["taskId", "evidence"]);
   const row = unfinishedTask(scope, fields.taskId);
-  const evidence = checkedEvidence(scope, fields.evidence);
+  // 보고 근거는 작업의 완료에 달 수 있다. 사용자는 확인 내용의 조건 없이 단다.
+  const evidence = checkedEvidence(scope, fields.evidence, { artifacts: true });
   if (scope.actor.kind !== "user") {
     if (evidence.refs.length === 0) {
       throw new LedgerError("evidence_required", "비서는 근거 없이 작업을 완료로 쓸 수 없다");
     }
+    // 보고 근거는 가장 나중 판정이 확인됨이고 그 확인 내용이 본 근거일 때만 단다.
+    // 가장 나중 판정이 부족이면 그 확인 내용이 보지 않은 근거가 있어야 한다.
+    assertVerdictAllows(latestTaskCheck(scope, row), evidence.refs);
     // 완료의 상태 검사. 그 값에 마지막으로 반영된 근거와는 비교하지 않는다.
     const correctedAt = readFact(row, "status").correctedAt;
     if (correctedAt !== null) {

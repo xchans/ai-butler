@@ -71,6 +71,12 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
     dependsOn: [investigate.id, change.id],
   });
 
+  // 할 일이 바뀐 순번은 작업을 더한 쓰기의 순번에서 시작한다.
+  const addedSeq = (taskId: string): number | undefined =>
+    ledger
+      .getRequest(requestId)
+      .changes.find((change) => change.action === "addTask" && change.target.id === taskId)
+      ?.writeSeq;
   assert.deepEqual(ledger.getRequest(requestId).tasks, [
     {
       id: investigate.id,
@@ -87,6 +93,9 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       turn: minsu,
       userTurn: null,
       userPlaced: false,
+      delegationId: null,
+      workSeq: addedSeq(investigate.id),
+      lastFinishedSeq: null,
     },
     {
       id: change.id,
@@ -104,6 +113,9 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       turn: null,
       userTurn: null,
       userPlaced: false,
+      delegationId: null,
+      workSeq: addedSeq(change.id),
+      lastFinishedSeq: null,
     },
     {
       id: reply.id,
@@ -120,6 +132,9 @@ test("작업을 더하면 할 일, 담당, 상태, 대기 대상, 선후 관계�
       turn: null,
       userTurn: null,
       userPlaced: false,
+      delegationId: null,
+      workSeq: addedSeq(reply.id),
+      lastFinishedSeq: null,
     },
   ]);
   // 작업을 더한 것이 요청의 변경 이력에 작업을 대상으로 남는다.

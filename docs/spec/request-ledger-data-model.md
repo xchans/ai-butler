@@ -468,7 +468,7 @@ requests ─┬─ delegations
 causes (원인마다 남긴 것)
 ```
 
-`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`, `plan`이 더해진다. 보고 근거는 보고의 건에 함께 적고, 멈추는 사유는 배정의 건에 적는다.
+`changes.target_kind`에는 `delegation`, `assignment`, `instruction`, `report`, `check`, `direction`, `plan`이 더해진다. 보고 근거는 보고의 건에 함께 적고, 멈추는 사유는 배정의 건에 적는다. 지시와 보고, 보고 근거의 내용은 "본문은 옮겨 적지 않는다"에 따라 건에 적지 않고 식별자와 종류, 가리키는 것만 적는다.
 
 ### 있던 테이블에 더하는 컬럼
 
@@ -477,8 +477,8 @@ causes (원인마다 남긴 것)
 | 컬럼 | 타입 | 내용 | 작업 |
 |---|---|---|---|
 | `tasks_seq` | INTEGER | 이 요청의 작업이 마지막으로 바뀐 쓰기 순번. 작업이 더해지거나, 옮겨 오거나 나가거나, 완료·취소되거나 되돌려진 것을 센다. 기록 연결은 세지 않는다 | 21 |
-| `delegation_seq` | INTEGER, 비어 있을 수 있음 | 맡긴 범위가 마지막으로 바뀐 쓰기 순번. 이 요청의 맡긴 범위를 정하거나 바꾸거나 거둔 쓰기, 이 요청에 있는 작업이 따르는 맡긴 범위(다른 요청에서 정한 것 포함)를 바꾸거나 거둔 쓰기, 이 요청의 맡긴 작업이 늘거나 준 쓰기를 센다. 작업이 하나도 없는 요청의 맡긴 범위를 바꿔도 바뀐다 | 21 |
-| `promise_seq` | INTEGER, 비어 있을 수 있음 | 약속한 결과가 마지막으로 바뀐 쓰기 순번. 해 주기로 한 일이든 결과를 알릴 사람이든 센다. 합치면서 다른 요청의 약속한 결과를 가져온 것도 센다 | 21 |
+| `delegation_seq` | INTEGER, 비어 있을 수 있음 | 맡긴 범위가 마지막으로 바뀐 쓰기 순번. 이 요청의 맡긴 범위(`request_id`가 이 요청인 줄)를 정하거나 바꾸거나 거둔 쓰기, 이 요청에 있는 작업이 따르는 맡긴 범위(다른 요청에서 정한 것 포함)를 바꾸거나 거둔 쓰기, 이 요청의 맡긴 작업이 늘거나 준 쓰기를 센다. 작업이 하나도 없는 요청의 맡긴 범위를 바꿔도 바뀐다. 이 요청으로 합쳐진 요청의 맡긴 범위는 그 범위를 따르는 작업이 이 요청에 있을 때만 센다 | 21 |
+| `promise_seq` | INTEGER, 비어 있을 수 있음 | 약속한 결과가 마지막으로 바뀐 쓰기 순번. 해 주기로 한 일이든 결과를 알릴 사람이든 센다. 값이 달라졌는지는 해 주기로 한 일과 결과를 알릴 사람의 주체로 가려, 이름 표기나 순서만 다른 쓰기는 세지 않는다. 올릴 때 복원하는 값도 같다. 합치면서 다른 요청의 약속한 결과를 가져온 것도 센다 | 21 |
 
 - `promise_work_seq`는 그대로 두고 확인 내용을 판정으로 세는 데만 쓴다. 결과를 알릴 사람만 바뀌면 `promise_seq`만 바뀐다.
 - **있던 줄** — `added_seq`나 `finished_seq`를 옮겨 적지 않고 변경 이력에서 복원한다. `tasks_seq`는 그 요청에서 작업을 더하거나, 옮겨 오거나 내보내거나(합치기와 나누기 포함), 완료·취소하거나 되돌린 건 가운데 가장 큰 쓰기 순번이고, 없으면 `created_seq`다. `promise_seq`는 약속한 결과가 바뀐 건 가운데 가장 큰 쓰기 순번이다. `delegation_seq`는 비워 둔다.
@@ -529,7 +529,7 @@ causes (원인마다 남긴 것)
 | `content_seq` | INTEGER | 내용이 마지막으로 바뀐 쓰기 순번. 처음에는 `created_seq`와 같다 |
 | `cleared_at`, `cleared_seq` | TEXT, INTEGER, 비어 있을 수 있음 | 거둔 시각과 쓰기 순번. 비어 있으면 유효하다 |
 
-색인: `(request_id)`. 한 요청에 유효한 줄은 하나다. A를 조회하면 A의 줄과, A로 합쳐진 요청들의 줄, A의 작업이 `delegation_id`로 가리키는 줄을 함께 돌려준다.
+색인: `(request_id)`. 한 요청에 유효한 줄은 하나다(`cleared_at`이 빈 줄에 대한 `request_id`의 부분 유일 색인). 합쳐진 요청의 줄은 `request_id`가 그대로여서 합친 요청의 줄과 함께 유효할 수 있다. A를 조회하면 A의 줄과, A로 합쳐진 요청들의 줄, A의 작업이 `delegation_id`로 가리키는 줄을 함께 돌려준다.
 
 ### `assignments` (작업 22, 24)
 
@@ -544,7 +544,7 @@ causes (원인마다 남긴 것)
 | `scope` | TEXT (JSON) | 권한 범위. 넘겨받은 정규 형태를 키를 정렬한 JSON으로 저장한다. 같은 범위인지는 이 문자열이 같은지로 가린다 |
 | `execution` | TEXT (JSON) | 실행 설정 |
 | `workspace` | TEXT | 작업 폴더 |
-| `delegation_id` | TEXT | 배정할 때 그 작업이 따르던 맡긴 범위 |
+| `delegation_id` | TEXT, `delegations(id)` 참조 | 배정할 때 그 작업이 따르던 맡긴 범위 |
 | `delegation_content_seq` | INTEGER | 그때 그 맡긴 범위의 `content_seq` |
 | `status` | TEXT | `active`, `ended`, `stopped` |
 | `succeeds` | TEXT, 비어 있을 수 있음, 유일, `assignments(id)` 참조 | 이어받은 배정 |
@@ -571,9 +571,9 @@ causes (원인마다 남긴 것)
 | `created_at`, `created_seq` | TEXT, INTEGER | 적은 시각과 쓰기 순번 |
 | `undelivered` | INTEGER 0/1 | 세션에 전하지 못했다는 표시. 끝내거나 중단하는 쓰기가 적는다 |
 
-색인: `(assignment_id, created_seq)`. 한 배정에 `first`는 하나다.
+색인: `(assignment_id, created_seq)`. 한 배정에 `first`는 하나다(`kind`가 `first`인 줄에 대한 `assignment_id`의 부분 유일 색인).
 
-`instruction_refs`는 지시가 가리키는 답과 방향 변경을 한 줄씩 담는다. 컬럼은 `instruction_id`, `kind`(`answer`, `direction`), `ref_id`(확인할 사항이나 방향 변경의 식별자)이고 기본 키는 셋 모두다. 전달 지시는 한 줄, 처음 지시는 여러 줄을 가질 수 있다. 어느 배정에 전달했는지는 이 줄에서 `undelivered`가 `1`인 지시를 빼고 센다.
+`instruction_refs`는 지시가 가리키는 답과 방향 변경을 한 줄씩 담는다. 컬럼은 `instruction_id`(`instructions(id)` 참조), `kind`(`answer`, `direction`), `ref_id`(확인할 사항이나 방향 변경의 식별자)이고 기본 키는 셋 모두다. 전달 지시는 한 줄, 처음 지시는 여러 줄을 가질 수 있다. 어느 배정에 전달했는지는 이 줄에서 `undelivered`가 `1`인 지시를 빼고 센다.
 
 ### `reports`, `artifacts` (작업 23)
 
@@ -585,7 +585,7 @@ causes (원인마다 남긴 것)
 | `content` | TEXT | 내용 |
 | `received_at`, `received_seq` | TEXT, INTEGER | 받은 시각과 쓰기 순번. 다시 받아도 처음 것이다 |
 
-색인: `(assignment_id, received_seq)`. `artifacts`의 컬럼은 `id`, `report_id`, `position`(보고 안에서의 순서), `title`, `content`, `source`(어디서 확인했는지)다. 같은 시각에 더한 지시와 보고, 한 보고의 여러 근거는 쓰기 순번과 `position`으로 정렬해 더한 순서대로 돌려준다.
+색인: `(assignment_id, received_seq)`. `artifacts`의 컬럼은 `id`, `report_id`(`reports(id)` 참조), `position`(보고 안에서의 순서), `title`, `content`, `source`(어디서 확인했는지, 비어 있을 수 있음)다. `(report_id, position)`은 유일하다. 같은 시각에 더한 지시와 보고, 한 보고의 여러 근거는 쓰기 순번과 `position`으로 정렬해 더한 순서대로 돌려준다.
 
 ### `checks`, `check_evidence` (작업 25)
 
@@ -599,7 +599,7 @@ causes (원인마다 남긴 것)
 | `result_report_id` | TEXT, 비어 있을 수 있음, `reports(id)` 참조 | 대상으로 삼은 결과 보고. `task_id`가 있을 때만 적는다 |
 | `created_at`, `created_seq` | TEXT, INTEGER | 남긴 시각과 쓰기 순번 |
 
-색인: `(request_id)`, `(task_id)`. `check_evidence`는 확인 내용이 본 근거를 한 줄씩 담는다(`check_id`, `position`, `kind`는 `revision`이나 `artifact`, `ref_id`). 판정으로 세는지는 `created_seq`를 작업의 `work_seq`나 요청의 `promise_work_seq`와 비교한다.
+색인: `(request_id)`, `(task_id)`. `check_evidence`는 확인 내용이 본 근거를 한 줄씩 담는다(`check_id`는 `checks(id)` 참조, `position`, `kind`는 `revision`이나 `artifact`, `ref_id`). 기본 키는 `(check_id, position)`이다. 판정으로 세는지는 `created_seq`를 작업의 `work_seq`나 요청의 `promise_work_seq`와 비교한다.
 
 ### `directions`, `direction_targets` (작업 27)
 
@@ -643,7 +643,7 @@ causes (원인마다 남긴 것)
 
 순번 컬럼(`tasks_seq`, `delegation_seq`, `promise_seq`, `last_finished_seq`)은 작업 21에서 컬럼을 더하면서 있던 쓰기(작업 더하기, 완료와 취소와 되돌리기, 옮기기, 합치기, 나누기, 약속한 결과 쓰기)가 모두 유지하게 한다. 컬럼을 더한 뒤에 한 쓰기가 순번을 빠뜨리지 않게 하려는 것이다. 새 테이블의 줄을 옮기는 일은 작업 30에서 더한다.
 
-- 작업을 다른 요청으로 옮기면 그 작업의 `checks`, 그 작업에 준 `directions`의 `request_id`를 바꾼다. `assignments`와 그 아래의 줄은 작업을 따라가므로 바꿀 것이 없다. `tasks.delegation_id`와 `delegated_seq`는 그대로 둔다.
+- 작업을 다른 요청으로 옮기면 그 작업의 `checks`, 그 작업에 준 `directions`의 `request_id`를 바꾼다. 함께 옮긴 확인 내용과 방향 변경의 식별자는 연결이나 확인할 사항처럼 두 요청의 건에 옮긴 것으로 적는다. `assignments`와 그 아래의 줄은 작업을 따라가므로 바꿀 것이 없다. `tasks.delegation_id`와 `delegated_seq`는 그대로 둔다.
 - 작업이 옮겨간 쓰기에서만 떠나는 요청과 받는 요청의 `tasks_seq`를 그 쓰기의 순번으로 바꾼다. 작업은 두고 기록 연결만 골라 나눈 쓰기에서는 원래 요청의 `tasks_seq`를 바꾸지 않고, 새 요청의 `tasks_seq`는 `created_seq`에서 시작한다. 맡긴 작업이 옮겨졌으면 두 요청의 `delegation_seq`도 바꾼다. 합치면서 다른 요청의 약속한 결과를 가져오면 `promise_seq`도 바꾼다.
 - 요청 조회의 변경 이력에는 지금 그 요청에 있는 작업의 `assignments`, `instructions`, `reports`, `checks`와 그 작업에 준 `directions`를 대상으로 한 건도 넣는다. 작업 하나만 옮겨 온 경우에도 예전 요청에서 쌓인 이력이 나오게 하려는 것이다.
 - B를 A에 합치면 요청만 가리키는 B의 `directions`와 `plans`의 `request_id`를 A로 바꾼다. B에 준 방향 변경의 `direction_targets`는 그대로여서 A에 원래 있던 배정에 전달할 것이 되지 않는다. B의 약속한 일에 대한 `checks`와 `delegations`의 줄은 `request_id`를 바꾸지 않는다. A를 조회할 때 A로 합쳐진 요청의 것을 함께 돌려주되, 약속한 일의 판정에는 `request_id`가 A인 확인 내용만 센다.

@@ -1124,7 +1124,8 @@ test('S17: 비서는 "정했다"는 확인을 채울 수 없고, 근거 없이 �
       rejectsWith("evidence_not_allowed"),
     );
   }
-  // 보고 근거는 맡긴 일을 다루는 단계에서 더한다. 지금은 받지 않는다.
+  // 약속한 일이 이루어졌다는 확인에는 보고 근거를 달 수 있지만, 없는 보고 근거는 근거가 아니다.
+  // 보고 근거를 다는 조건은 check.test.ts에서 확인한다.
   assert.throws(
     () =>
       ledger.closeRequest(verifier, {
@@ -1133,11 +1134,11 @@ test('S17: 비서는 "정했다"는 확인을 채울 수 없고, 근거 없이 �
         confirmations: [
           {
             confirmation: "outcome_achieved",
-            evidence: [{ kind: "artifact", artifactId: "artifact-1" } as never],
+            evidence: [{ kind: "artifact", artifactId: "artifact-1" }],
           },
         ],
       }),
-    rejectsWith("invalid_argument"),
+    rejectsWith("evidence_not_found"),
   );
   assert.deepEqual(closingState(ledger, requestId), before);
 });

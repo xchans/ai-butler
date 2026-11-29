@@ -91,6 +91,8 @@ export type RequestSummary = {
   readonly holds: readonly HoldView[];
   /** 풀리지 않은 확인할 사항들. */
   readonly unresolvedOpenItems: readonly OpenItemView[];
+  /** 이 요청에 맡긴 작업이 있는지. */
+  readonly hasDelegatedTasks: boolean;
 };
 
 /** 긴급도와 중요도의 순서. 높음, 보통, 낮음 순이고 값이 없으면 가장 낮은 값 뒤다. */
@@ -147,6 +149,7 @@ function summary(db: LedgerDb, row: Row): RequestSummary {
     unresolvedOpenItems: rows.openItems
       .filter((openItem) => openItem.resolved_at === null)
       .map(openItemView),
+    hasDelegatedTasks: rows.tasks.some((task) => task.delegation_id !== null),
   };
 }
 

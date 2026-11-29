@@ -12,9 +12,12 @@ import { BUSY_TIMEOUT_MS, openDb, resolveLedgerPath } from "./db.ts";
 import { LedgerError } from "./errors.ts";
 import { openLedger } from "./index.ts";
 import { MIGRATIONS, type Migration } from "./migrations.ts";
-import { createRequest } from "./request.ts";
-import { addTask } from "./task.ts";
-import { createCurrentFileWithoutWal, makeTempDir, permissionBits } from "./test-support.ts";
+import {
+  copyToOldSchema,
+  createCurrentFileWithoutWal,
+  makeTempDir,
+  permissionBits,
+} from "./test-support.ts";
 import type { Actor } from "./types.ts";
 
 const user: Actor = { kind: "user", via: "web" };
@@ -133,19 +136,27 @@ test("연결을 열 때 외래 키 검사를 켜고, 테이블은 데이터 모�
        VALUES ('task-1', 'request-none', '2026-03-02T09:00:00.000000Z', 1, '작업', 1, 'todo')`,
     ),
   );
-  // 맡긴 일의 테이블은 그 작업에서 만든다.
+  // 6단계까지의 테이블이다. 방향 변경, 원인, 다음 작업 판단의 기록은 7단계에서 만든다.
   assert.deepEqual(
     tableNames(path).filter((name) => name !== "sqlite_sequence"),
     [
+      "artifacts",
+      "assignments",
       "changes",
+      "check_evidence",
+      "checks",
       "confirmations",
+      "delegations",
       "endings",
       "holds",
+      "instruction_refs",
+      "instructions",
       "links",
       "materials",
       "notices",
       "open_items",
       "records",
+      "reports",
       "requests",
       "revisions",
       "severed_links",
@@ -1156,9 +1167,78 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
           }),
       ],
       ["moveTask", () => ledger.moveTask(user, { taskId, toRequestId: "request-none" })],
+      // 맡긴 일의 쓰기. 가리킨 것이 없어도, 버전이 다르면 쓰기를 시작하는 자리에서 거부된다.
+      [
+        "setDelegation",
+        () => ledger.setDelegation(user, { requestId, content: "맡긴 내용", whole: true }),
+      ],
+      ["clearDelegation", () => ledger.clearDelegation(user, { delegationId: "delegation-none" })],
+      [
+        "assignTask",
+        () =>
+          ledger.assignTask(triage, {
+            taskId,
+            teammate: { kind: "agent", name: "조사 담당", source: "teammates", externalId: "tm-1" },
+            work: "원인 조사",
+            expected: "원인 보고",
+            permits: [],
+            scope: {},
+            execution: {},
+            workspace: "/tmp/none",
+            delegationId: "delegation-none",
+            delegationContentSeq: 1,
+            instruction: { content: "조사해 주세요" },
+          }),
+      ],
+      [
+        "addInstruction",
+        () =>
+          ledger.addInstruction(triage, {
+            assignmentId: "assignment-none",
+            kind: "status_check",
+            content: "어디까지 했나요?",
+          }),
+      ],
+      [
+        "addReport",
+        () =>
+          ledger.addReport(triage, {
+            id: "report-none",
+            assignmentId: "assignment-none",
+            kind: "progress",
+            content: "조사 중",
+          }),
+      ],
+      [
+        "recordCheck",
+        () =>
+          ledger.recordCheck(triage, {
+            taskId,
+            verdict: "met",
+            evidence: [{ kind: "revision", revisionId: revision.revisionId }],
+          }),
+      ],
+      [
+        "requestStop",
+        () =>
+          ledger.requestStop(triage, {
+            assignmentId: "assignment-none",
+            kind: "end",
+            reasons: ["task_finished"],
+          }),
+      ],
+      ["endAssignment", () => ledger.endAssignment(triage, { assignmentId: "assignment-none" })],
+      ["stopAssignment", () => ledger.stopAssignment(triage, { assignmentId: "assignment-none" })],
     ];
     // 이 표는 원장의 공개 쓰기를 빠짐없이 담는다. 쓰기가 늘면 여기서 드러난다.
-    const reads = ["getRequest", "listRequests", "changesSince", "listNotices", "close"];
+    const reads = [
+      "getRequest",
+      "listRequests",
+      "changesSince",
+      "listNotices",
+      "listAssignments",
+      "close",
+    ];
     assert.deepEqual(
       writes.map(([name]) => name).toSorted(),
       Object.keys(ledger)
@@ -1178,6 +1258,7 @@ test("S29: 원장을 연 뒤에 다른 프로그램이 파일을 더 높은 버�
     assert.deepEqual(ledger.getRequest(requestId), before.request, label);
     assert.deepEqual(ledger.listRequests(), before.requests, label);
     assert.deepEqual(ledger.listNotices(), before.notices, label);
+    assert.deepEqual(ledger.listAssignments(), [], label);
     assert.equal(ledger.getRequest(requestId).openItems[0]?.resolved, false, label);
     // 쓰기 트랜잭션이 남아 있지 않아, 다음 버전의 프로그램은 이어서 쓸 수 있다.
     const next = new DatabaseSync(path);
@@ -1654,19 +1735,24 @@ test("S29: 여러 버전이 밀려 있으면 순서대로 올린다", (t) => {
 });
 
 test("S29: 닫기의 테이블이 없던 버전 8의 파일은 데이터를 잃지 않고 올라가고, 그 요청을 끝내기로 정하고 닫을 수 있다", (t) => {
-  const path = join(makeTempDir(t), "ledger.sqlite");
-  // 보류까지 만든 버전의 스키마로 파일을 만들고, 그 버전에 있던 쓰기로 요청과 작업을 넣는다.
-  const old = openDb(path, { migrations: MIGRATIONS.slice(0, 8) });
+  const dir = makeTempDir(t);
+  const path = join(dir, "ledger.sqlite");
+  // 그 버전에 있던 쓰기로 요청과 작업을 넣고, 보류까지 만든 버전의 스키마로 만든 파일에 옮겨 담는다.
+  // 지금의 쓰기는 6단계의 순번 컬럼에도 쓰므로 버전 8의 스키마에 바로 쓸 수 없다.
+  const current = join(dir, "current.sqlite");
   let count = 0;
-  const env = { db: old, clock: fixedClock, newId: () => `old-${++count}` };
-  const { id: requestId } = write(env, user, { action: "createRequest" }, (scope) =>
-    createRequest(scope, { stated: { title: "올리기 전에 등록한 요청" } }),
-  );
-  const { id: taskId } = write(env, user, { action: "addTask" }, (scope) =>
-    addTask(scope, { requestId, work: "올리기 전에 더한 작업", status: "in_progress" }),
-  );
-  const changesBefore = changesSince(old, 0);
-  old.close();
+  const source = openLedger({ path: current, clock: fixedClock, newId: () => `old-${++count}` });
+  const { id: requestId } = source.createRequest(user, {
+    stated: { title: "올리기 전에 등록한 요청" },
+  });
+  const { id: taskId } = source.addTask(user, {
+    requestId,
+    work: "올리기 전에 더한 작업",
+    status: "in_progress",
+  });
+  const changesBefore = source.changesSince(0);
+  source.close();
+  copyToOldSchema(current, path, 8);
   assert.equal(userVersion(path), 8);
   assert.equal(tableNames(path).includes("endings"), false);
 

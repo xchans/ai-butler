@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { LedgerError, type LedgerErrorCode } from "./errors.ts";
-import { type Ledger, openLedger } from "./index.ts";
+import { type AssignmentView, type AssignTaskInput, type Ledger, openLedger } from "./index.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import type { Actor, Clock, Party } from "./types.ts";
 
@@ -28,6 +28,54 @@ export function createCurrentFileWithoutWal(path: string): void {
   raw.exec(MIGRATIONS.map((migration) => migration.sql).join("\n"));
   raw.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
   raw.close();
+}
+
+/**
+ * 지금 버전의 원장 파일에 든 줄을 예전 버전의 스키마로 만든 새 파일에 옮겨 담는다. 예전 버전에 있던 테이블과
+ * 컬럼만 옮기고, 그 뒤에 더한 컬럼의 값은 버린다. 예전 프로그램 없이 예전 버전의 파일을 만드는 데 쓴다.
+ * 지금 버전의 쓰기는 새 컬럼에도 쓰므로 예전 스키마에 바로 쓸 수 없다. 옮긴 뒤의 파일은 WAL 모드가 아니다.
+ */
+export function copyToOldSchema(fromPath: string, toPath: string, version: number): void {
+  const raw = new DatabaseSync(toPath);
+  try {
+    raw.exec(
+      MIGRATIONS.slice(0, version)
+        .map((migration) => migration.sql)
+        .join("\n"),
+    );
+    raw.exec(`PRAGMA user_version = ${version}`);
+    raw.exec("PRAGMA foreign_keys = OFF");
+    raw.prepare("ATTACH DATABASE ? AS source").run(fromPath);
+    const tables = raw
+      .prepare(
+        "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence'",
+      )
+      .all()
+      .map((row) => String(row.name));
+    raw.exec("BEGIN");
+    for (const table of tables) {
+      const sourceColumns = new Set(
+        raw
+          .prepare("SELECT name FROM pragma_table_info(?, 'source')")
+          .all(table)
+          .map((row) => String(row.name)),
+      );
+      const columns = raw
+        .prepare("SELECT name FROM pragma_table_info(?, 'main')")
+        .all(table)
+        .map((row) => String(row.name))
+        .filter((column) => sourceColumns.has(column))
+        .map((column) => `"${column}"`)
+        .join(", ");
+      raw.exec(
+        `INSERT INTO main."${table}" (${columns}) SELECT ${columns} FROM source."${table}" ORDER BY rowid`,
+      );
+    }
+    raw.exec("COMMIT");
+    raw.exec("DETACH DATABASE source");
+  } finally {
+    raw.close();
+  }
 }
 
 /** 파일이나 폴더의 권한 비트만 돌려준다. */
@@ -177,6 +225,73 @@ export function conversationRevision(ledger: Ledger, hhmm: string): RevisionRef 
     body: "이 건은 끝난 걸로 해 줘",
   });
   return { kind: "revision", revisionId };
+}
+
+/** 맡긴 일을 다루는 모듈. 배정을 만들고 지시를 보내며 보고를 받는다. */
+export const coordination: Actor = { kind: "assistant", module: "coordination" };
+
+/** 지어낸 팀원들. 종류는 에이전트이고 출처는 명부(`teammates`)다. */
+export const builder: Party = {
+  kind: "agent",
+  name: "구현 담당",
+  source: "teammates",
+  externalId: "tm-builder",
+};
+export const tester: Party = {
+  kind: "agent",
+  name: "시험 담당",
+  source: "teammates",
+  externalId: "tm-tester",
+};
+
+/** 바로 앞 쓰기의 쓰기 순번. */
+export function lastWriteSeq(ledger: Ledger): number {
+  const last = ledger.changesSince(0).at(-1);
+  assert.ok(last, "변경 이력이 없다");
+  return last.writeSeq;
+}
+
+/**
+ * 요청 조회에 나오는 배정 하나. 지시와 보고, 보고 근거의 내용까지 본다. 배정 조회(`listAssignments`)는 그 내용을
+ * 돌려주지 않으므로, 배정 조회로 그 배정이 지금 속한 요청을 찾고 그 요청을 조회한다.
+ */
+export function assignmentDetail(ledger: Ledger, assignmentId: string): AssignmentView {
+  const [summary] = ledger.listAssignments({ assignmentId });
+  assert.ok(summary, `배정 ${assignmentId}가 조회되지 않는다`);
+  const found = ledger
+    .getRequest(summary.requestId)
+    .assignments.find((assignment) => assignment.id === assignmentId);
+  assert.ok(found, `배정 ${assignmentId}가 요청 조회에 나오지 않는다`);
+  return found;
+}
+
+/**
+ * 맡긴 작업 하나에 배정을 만드는 인자. 판단할 때 본 맡긴 범위와 그 내용의 순번은 그 작업이 지금 따르는 것이다.
+ * 맡긴 작업이 아니면 없는 맡긴 범위를 적는다. `overrides`로 항목을 바꾼다.
+ */
+export function assignmentFor(
+  ledger: Ledger,
+  requestId: string,
+  taskId: string,
+  overrides: Partial<AssignTaskInput> = {},
+): AssignTaskInput {
+  const request = ledger.getRequest(requestId);
+  const task = request.tasks.find((candidate) => candidate.id === taskId);
+  const delegation = request.delegations.find((candidate) => candidate.id === task?.delegationId);
+  return {
+    taskId,
+    teammate: builder,
+    work: "결제 내역 수정",
+    expected: "수정한 내역과 시험 결과",
+    permits: [{ permitId: "permit-db-write", version: 3, basis: { kind: "grant", id: "grant-1" } }],
+    scope: { paths: ["/srv/billing"], tools: ["sql"] },
+    execution: { model: "fixture-model", effort: "high" },
+    workspace: "/work/billing",
+    delegationId: delegation?.id ?? "delegation-none",
+    delegationContentSeq: delegation?.contentSeq ?? 0,
+    instruction: { content: "3월 결제 내역에서 중복 청구를 찾아 바로잡아 주세요" },
+    ...overrides,
+  };
 }
 
 /** 지어낸 주체들. */

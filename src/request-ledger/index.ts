@@ -1,6 +1,15 @@
 // request-ledger의 공개 계약. 다른 모듈은 이 파일만 import한다.
 import { randomUUID } from "node:crypto";
+import {
+  type AssignmentSummary,
+  type AssignTaskInput,
+  type AssignTaskResult,
+  assignTask,
+  type ListAssignmentsFilter,
+  listAssignments,
+} from "./assignment.ts";
 import { changesSince, type WriteScope, write } from "./changes.ts";
+import { type RecordCheckInput, type RecordCheckResult, recordCheck } from "./check.ts";
 import {
   type CloseRequestInput,
   type ConfirmClosureInput,
@@ -11,6 +20,13 @@ import {
   reopenRequest,
 } from "./closure.ts";
 import { type LedgerDb, openDb, resolveLedgerPath, type SyncResult } from "./db.ts";
+import {
+  type ClearDelegationInput,
+  clearDelegation,
+  type SetDelegationInput,
+  type SetDelegationResult,
+  setDelegation,
+} from "./delegation.ts";
 import {
   type ClearEndingInput,
   clearEnding,
@@ -29,6 +45,11 @@ import {
   type ReleaseHoldInput,
   releaseHold,
 } from "./hold.ts";
+import {
+  type AddInstructionInput,
+  type AddInstructionResult,
+  addInstruction,
+} from "./instruction.ts";
 import {
   type LinkRecordInput,
   type LinkRecordResult,
@@ -68,6 +89,7 @@ import {
 } from "./open-item.ts";
 import { type SetProgressInput, setProgress } from "./progress.ts";
 import { type AddRevisionInput, type AddRevisionResult, addRevision } from "./record.ts";
+import { type AddReportInput, type AddReportResult, addReport } from "./report.ts";
 import {
   type CreateRequestInput,
   type CreateRequestResult,
@@ -87,6 +109,14 @@ import {
   splitRequest,
 } from "./split.ts";
 import {
+  type CloseAssignmentInput,
+  endAssignment,
+  type RequestStopInput,
+  type RequestStopResult,
+  requestStop,
+  stopAssignment,
+} from "./stop.ts";
+import {
   type AddTaskInput,
   type AddTaskResult,
   addTask,
@@ -101,6 +131,25 @@ import { type ClearTurnInput, clearTurn, type SetTurnInput, setTurn } from "./tu
 import type { Actor, AppliesTo, Change, Clock, NewId, Reasoned, WriteAction } from "./types.ts";
 
 export type {
+  ArtifactView,
+  AssignmentFields,
+  AssignmentStatus,
+  AssignmentSummary,
+  AssignmentView,
+  AssignTaskInput,
+  AssignTaskResult,
+  InstructionSummary,
+  InstructionView,
+  ListAssignmentsFilter,
+  Permit,
+  ReportKind,
+  ReportView,
+  StopKind,
+  StopRequestView,
+} from "./assignment.ts";
+export type { UnresumableReason } from "./assignment-status.ts";
+export type { CheckVerdict, RecordCheckInput, RecordCheckResult } from "./check.ts";
+export type {
   CloseRequestInput,
   ConfirmClosureInput,
   ConfirmClosureResult,
@@ -113,6 +162,11 @@ export type {
   EndingReason,
   FilledBy,
 } from "./confirmation.ts";
+export type {
+  ClearDelegationInput,
+  SetDelegationInput,
+  SetDelegationResult,
+} from "./delegation.ts";
 export type { TaskDisplay } from "./display.ts";
 export type {
   ClearEndingInput,
@@ -123,9 +177,11 @@ export type {
 export type { LedgerErrorCode } from "./errors.ts";
 export { LedgerError } from "./errors.ts";
 export type {
+  CheckView,
   CitedRevisionView,
   ClosureView,
   ConfirmationView,
+  DelegationView,
   EndingView,
   EvidenceView,
   FinishView,
@@ -141,6 +197,13 @@ export type {
   ValueView,
 } from "./get-request.ts";
 export type { PlaceHoldInput, PlaceHoldResult, ReleaseHoldInput } from "./hold.ts";
+export type {
+  AddInstructionInput,
+  AddInstructionResult,
+  CitedRef,
+  FirstInstructionInput,
+  InstructionKind,
+} from "./instruction.ts";
 export type {
   LinkRecordInput,
   LinkRecordResult,
@@ -174,6 +237,7 @@ export type {
 } from "./open-item.ts";
 export type { SetProgressInput } from "./progress.ts";
 export type { AddRevisionInput, AddRevisionResult } from "./record.ts";
+export type { AddReportInput, AddReportResult, ArtifactInput } from "./report.ts";
 export type {
   CreateRequestInput,
   CreateRequestResult,
@@ -186,6 +250,12 @@ export type {
 } from "./request.ts";
 export type { MoveTaskInput, SplitRequestInput, SplitRequestResult } from "./split.ts";
 export type { RequestState } from "./status.ts";
+export type {
+  CloseAssignmentInput,
+  RequestStopInput,
+  RequestStopResult,
+  StopReason,
+} from "./stop.ts";
 export type {
   AddTaskInput,
   AddTaskResult,
@@ -315,6 +385,29 @@ export type Ledger = {
   replaceMaterial(actor: Actor, input: Scoped<ReplaceMaterialInput>): void;
   /** 요청의 진척을 쓴다. 비서만 쓴다. */
   setProgress(actor: Actor, input: Reasoned<SetProgressInput>): void;
+  /** 맡긴 범위를 정하거나 바꾼다. 사용자만 쓴다. 새로 정할 때는 요청을, 바꿀 때는 맡긴 범위를 가리킨다. */
+  setDelegation(actor: Actor, input: Scoped<SetDelegationInput>): SetDelegationResult;
+  /** 맡긴 범위를 거둔다. 사용자만 쓴다. 그 범위를 따르던 작업은 어디에 있든 맡긴 작업에서 빠진다. */
+  clearDelegation(actor: Actor, input: Scoped<ClearDelegationInput>): void;
+  /** 맡긴 작업에 배정과 처음 지시를 한 쓰기로 만든다. 비서만 쓴다. 같은 식별자로 다시 부르면 있던 것을 돌려준다. */
+  assignTask(actor: Actor, input: Reasoned<AssignTaskInput>): AssignTaskResult;
+  /** 진행 중이고 멈추는 사유도 이어 갈 수 없는 사유도 없는 배정에 지시를 더한다. 비서만 쓴다. */
+  addInstruction(actor: Actor, input: Reasoned<AddInstructionInput>): AddInstructionResult;
+  /** 팀원의 보고를 남긴다. 같은 id의 같은 보고는 하나만 남는다. 끝났거나 중단된 배정에 온 것도 남긴다. */
+  addReport(actor: Actor, input: Reasoned<AddReportInput>): AddReportResult;
+  /** 작업이나 요청의 약속한 일에 대한 확인 내용을 남긴다. 비서만 쓰고, 본 근거가 하나는 있어야 한다. */
+  recordCheck(actor: Actor, input: Reasoned<RecordCheckInput>): RecordCheckResult;
+  /** 진행 중인 배정에 멈추는 사유를 적는다. 이미 적힌 배정이면 처음 적힌 것을 돌려준다. */
+  requestStop(actor: Actor, input: Reasoned<RequestStopInput>): RequestStopResult;
+  /** 멈추는 사유에 끝남으로 적힌 배정을 끝남으로 바꾼다. */
+  endAssignment(actor: Actor, input: Reasoned<CloseAssignmentInput>): void;
+  /** 멈추는 사유에 중단으로 적힌 배정을 중단으로 바꾼다. */
+  stopAssignment(actor: Actor, input: Reasoned<CloseAssignmentInput>): void;
+  /**
+   * 진행 중인 배정을 돌려준다. 식별자를 주면 끝났거나 중단된 배정도 돌려준다. 한 시점의 내용이다.
+   * 지시는 식별자와 종류, 남긴 순번만, 보고는 마지막 보고의 종류와 시각만 나온다. 내용은 요청 조회의 배정에서 본다.
+   */
+  listAssignments(filter?: ListAssignmentsFilter): AssignmentSummary[];
   /**
    * 요청의 목록을 계산한 상태, 차례, 작업별 표시, 끝내기로 한 사유와 닫힘과 함께 정해진 순서로 돌려준다.
    * 적지 않으면 열린 요청의 목록이고, 닫힌 요청은 따로 조회한다. 내 차례인 것만, 상태별로, 닫힌 이유별로 거를 수 있다.
@@ -403,6 +496,16 @@ export function openLedger(options: OpenLedgerOptions = {}): Ledger {
     attachMaterial: writer("attachMaterial", attachMaterial),
     replaceMaterial: writer("replaceMaterial", replaceMaterial),
     setProgress: writer("setProgress", setProgress),
+    setDelegation: writer("setDelegation", setDelegation),
+    clearDelegation: writer("clearDelegation", clearDelegation),
+    assignTask: writer("assignTask", assignTask),
+    addInstruction: writer("addInstruction", addInstruction),
+    addReport: writer("addReport", addReport),
+    recordCheck: writer("recordCheck", recordCheck),
+    requestStop: writer("requestStop", requestStop),
+    endAssignment: writer("endAssignment", endAssignment),
+    stopAssignment: writer("stopAssignment", stopAssignment),
+    listAssignments: (filter) => listAssignments(opened(), filter),
     listRequests: (filter) => listRequests(opened(), filter),
     getRequest: (requestId) => getRequest(opened(), requestId),
     changesSince: (seq) => changesSince(opened(), seq),
