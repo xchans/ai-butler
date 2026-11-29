@@ -524,7 +524,7 @@ causes (원인마다 남긴 것)
 | `id` | TEXT, 기본 키 | 맡긴 범위의 식별자 |
 | `request_id` | TEXT, `requests(id)` 참조 | 맡긴 요청. 요청이 합쳐져도 바꾸지 않는다 |
 | `content` | TEXT | 무엇까지 맡겼는지 적은 내용 |
-| `whole` | INTEGER 0/1 | 요청 전체를 맡겼는지 |
+| `whole` | INTEGER 0/1 | 요청 전체를 맡겼는지. 맡긴 범위를 바꾸는 쓰기로 바꿀 수 있고, 이것만 바뀐 쓰기로는 `content_seq`가 바뀌지 않는다 |
 | `created_at`, `created_seq` | TEXT, INTEGER | 맡긴 시각과 쓰기 순번 |
 | `content_seq` | INTEGER | 내용이 마지막으로 바뀐 쓰기 순번. 처음에는 `created_seq`와 같다 |
 | `cleared_at`, `cleared_seq` | TEXT, INTEGER, 비어 있을 수 있음 | 거둔 시각과 쓰기 순번. 비어 있으면 유효하다 |
