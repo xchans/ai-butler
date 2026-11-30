@@ -139,7 +139,7 @@
 <main>
   <header>
     <h1>사용자 · 비서 · 요청의 상태 워크플로우</h1>
-    <p>사용자가 맡긴 일 하나가 접수돼 닫힐 때까지, 누가 무엇을 하고 그때 요청(티켓)이 목록에 어떻게 보이는지를 한 장에 그렸다. 예시는 첫 버전 사례의 "결제 오류 원인 조사"다. 조사는 비서에게 맡기고 CS팀 회신은 사용자가 하기로 한 요청이다.</p>
+    <p>사용자가 맡긴 일 하나가 접수돼 닫힐 때까지, 누가 무엇을 하고 그때 요청(티켓)이 목록에 어떻게 보이는지를 한 장에 그렸다. 예시는 첫 버전 사례의 "결제 오류 원인 조사"다. 조사는 비서에게 맡기고 CS팀 회신은 사용자가 하기로 한 요청이다. 원장, 조율, 팀원 명부, 팀원 실행의 스펙(<code>request-ledger</code>, <code>coordination</code>, <code>teammates</code>, <code>agent-runtime</code>)에 맞췄다.</p>
   </header>
 
   <section class="summary">
@@ -148,6 +148,7 @@
       <li>요청의 <b>상태</b>는 접수, 진행 중, 닫힘 셋뿐이다. 접수와 진행 중은 누가 따로 바꾸는 값이 아니라 작업의 진행에서 계산된다.</li>
       <li><b>닫힘</b>은 계산되지 않는다. 약속한 결과와 전달 같은 필요한 확인을 채워 닫거나, 사용자가 요청 전체를 끝났다고 직접 표시할 때만 생긴다. 작업이 모두 끝나도 저절로 닫히지 않는다.</li>
       <li>열린 요청이 지금 어떤 처지인지는 <b>표시</b>(내 차례, 보류, 끝내기로 정함)와 <b>목록의 한 줄</b>(진척)로 드러난다.</li>
+      <li>팀원에게 맡긴 일은 <b>배정</b>으로 남는다. 한 배정의 권한 범위는 도중에 바뀌지 않는다. 권한이 더해지거나 사정이 바뀌면 그 배정을 중단하고 새 배정으로 다시 맡긴다. 작업 폴더와 이미 받은 승인은 이어진다.</li>
       <li>사용자가 나서는 때는 셋이다. 일을 맡길 때, 비서가 물을 때, 사용자의 몫으로 남긴 일을 할 때다. 그 밖에는 언제든 끼어들어 바로잡을 수 있다.</li>
     </ul>
   </section>
@@ -176,7 +177,7 @@
         <div class="row-user"></div>
         <div class="row-user"></div>
         <div class="row-user">
-          <div class="card"><b><span class="n">9</span>승인한다</b>목록에서 하든 대화에서 하든 같은 요청에 남는다.</div>
+          <div class="card"><b><span class="n">9</span>승인한다</b>승인이나 거절로 답한다. 목록에서 하든 대화에서 하든 같은 요청에 남는다.</div>
         </div>
         <div class="row-user"></div>
         <div class="row-user">
@@ -190,20 +191,21 @@
           <div class="card"><b><span class="n">2</span>요청으로 올린다</b>제목, 작업 둘(조사, 회신), 약속한 결과를 정하고 Jira 티켓을 연결한다. 조사만 맡긴 것으로 적는다.</div>
         </div>
         <div class="row-butler">
-          <div class="card"><b><span class="n">3</span>팀원에게 배정한다</b>조사에 맞는 팀원을 골라 할 일과 기대하는 결과를 전달한다. 필요한 권한만 넘긴다.</div>
+          <div class="card"><b><span class="n">3</span>팀원에게 배정한다</b>조사에 맞는 팀원을 골라 할 일과 기대하는 결과를 전달한다. 권한은 작업 폴더를 읽고 쓰는 바탕 범위에, 그 팀원에게 부여된 허용 항목 가운데 필요한 것만 더해 넘긴다.</div>
         </div>
         <div class="row-butler">
-          <div class="card"><b><span class="n">6</span>보고를 적는다</b>받은 그대로 요청에 남기고 목록의 한 줄을 고친다.</div>
+          <div class="card"><b><span class="n">6</span>보고를 적는다</b>받은 그대로 요청에 남긴다. 첫 보고가 오면 조사 작업을 진행 중으로 옮기고, 목록의 한 줄을 다시 짓는다.</div>
         </div>
         <div class="row-butler">
-          <div class="card"><b><span class="n">8</span>사용자에게 묻는다</b>기록으로 답할 수 있으면 직접 답한다. 권한이 필요한 일이라 승인을 요청하고 알린다.</div>
+          <div class="card"><b><span class="n">8</span>사용자에게 묻는다</b>기록으로 답할 수 있으면 직접 답한다. 이번에는 작업마다 승인이 필요한 허용 항목이어서, 어느 작업의 어느 팀원에게 무엇을 여는지 적어 승인을 요청하고 알린다.</div>
         </div>
         <div class="row-butler">
-          <div class="card"><b><span class="n">10</span>그 팀원에게만 전달한다</b>승인받은 권한을 더해 일을 이어 맡긴다. 다른 팀원은 그동안 멈추지 않았다.</div>
+          <div class="card"><b><span class="n">10</span>배정을 바꿔 다시 맡긴다</b>하던 배정을 중단하고, 승인받은 항목을 더한 범위로 같은 팀원에게 새로 배정한다. 다른 팀원은 그동안 멈추지 않았다.</div>
+          <div class="card loop"><b>거절하면</b>범위는 그대로 두고, 거절을 그 팀원에게만 전달한다.</div>
         </div>
         <div class="row-butler">
-          <div class="card"><b><span class="n">13</span>근거를 대조한다</b>기대한 결과에 맞으면 조사 작업을 완료로 옮긴다. 이때 회신이 진행할 수 있게 된다.</div>
-          <div class="card loop"><b>부족하면</b>부족한 점을 남기고 보완을 맡긴 뒤 다시 확인한다.</div>
+          <div class="card"><b><span class="n">13</span>근거를 대조한다</b>기대한 결과에 맞으면 조사 작업을 완료로 옮기고 배정을 끝낸다. 이때 회신이 진행할 수 있게 된다. 판정이 나올 때까지 그 팀원에게 다른 지시를 보내지 않는다.</div>
+          <div class="card loop"><b>부족하면</b>부족한 점을 담아 보완을 맡긴 뒤 다시 확인한다. 세 번을 맡겨도 부족하면 어디서 막혔는지 사용자에게 묻는다.</div>
         </div>
         <div class="row-butler">
           <div class="card"><b><span class="n">14</span>남은 일을 알린다</b><span class="quote">"조사 완료 · CS팀 회신은 내 차례"</span>를 근거와 함께 알린다. 요청은 닫지 않는다.</div>
@@ -216,19 +218,19 @@
         <div class="lane mate">AI 팀원</div>
         <div class="row-mate"></div>
         <div class="row-mate">
-          <div class="card"><b><span class="n">4</span>일을 시작한다</b>넘겨받은 범위 안에서만 실행한다.</div>
+          <div class="card"><b><span class="n">4</span>일을 시작한다</b>넘겨받은 범위 안에서만 실행한다. 범위 밖의 시도는 거부된다.</div>
         </div>
         <div class="row-mate">
-          <div class="card"><b><span class="n">5</span>진행을 보고한다</b><span class="quote">"재현 조건 확인 중"</span></div>
+          <div class="card"><b><span class="n">5</span>진행을 보고한다</b><span class="quote">"재현 조건 확인 중"</span> 보고의 첫 줄이 목록의 한 줄이 된다.</div>
         </div>
         <div class="row-mate">
-          <div class="card"><b><span class="n">7</span>질문한다</b><span class="quote">"운영 DB 조회 권한이 필요합니다."</span> 답을 기다린다.</div>
+          <div class="card"><b><span class="n">7</span>질문한다</b><span class="quote">"운영 DB 조회 권한이 필요합니다."</span> 질문을 보고하고 턴을 마친 뒤 답을 기다린다.</div>
         </div>
         <div class="row-mate">
-          <div class="card"><b><span class="n">11</span>이어 간다</b></div>
+          <div class="card"><b><span class="n">11</span>이어 간다</b>새 세션에서 같은 작업 폴더와, 앞선 지시와 보고에서 넘겨받은 것으로 이어 간다.</div>
         </div>
         <div class="row-mate">
-          <div class="card"><b><span class="n">12</span>결과와 근거를 보고한다</b>원인과 조회 결과를 붙인다.</div>
+          <div class="card"><b><span class="n">12</span>결과와 근거를 보고한다</b>원인과 조회 결과를 붙이고 턴을 마친다.</div>
         </div>
         <div class="row-mate"></div>
         <div class="row-mate"></div>
@@ -240,13 +242,14 @@
           <span class="tasks">조사 · 할 일<br>회신 · 할 일 (조사를 기다림)</span>
         </div>
         <div class="row-state state-cell last-row">
-          <span class="chip prog">진행 중</span>
+          <span class="chip open">접수</span>
           <span class="progress">배정함</span>
-          <span class="tasks">조사 · 진행 중</span>
+          <span class="tasks">조사 · 할 일 (담당이 팀원이 된다)<br>배정만으로는 작업의 상태가 바뀌지 않는다</span>
         </div>
         <div class="row-state state-cell last-row">
           <span class="chip prog">진행 중</span>
           <span class="progress">재현 조건 확인 중</span>
+          <span class="tasks">조사 · 진행 중 (첫 보고에서 옮긴다)</span>
         </div>
         <div class="row-state state-cell last-row">
           <span class="chip prog">진행 중</span> <span class="chip mine">내 차례</span>
@@ -255,7 +258,7 @@
         <div class="row-state state-cell last-row">
           <span class="chip prog">진행 중</span>
           <span class="progress">원인 조회 중</span>
-          <span class="tasks">내 차례가 풀린다</span>
+          <span class="tasks">내 차례가 풀린다<br>새 배정의 첫 진행 보고가 오기 전에는 "배정함"으로 보인다</span>
         </div>
         <div class="row-state state-cell last-row">
           <span class="chip prog">진행 중</span> <span class="chip mine">내 차례</span>
@@ -355,6 +358,70 @@
   </figure>
 
   <figure>
+    <figcaption>팀원의 배정이 멈추고 이어지는 때 <span>배정은 끝남이나 중단으로 닫히고, 필요하면 새 배정으로 이어진다</span></figcaption>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th>일어난 일</th><th>비서가 하는 일</th><th>사용자에게 묻는가</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>작업이 완료됐다</td>
+            <td>배정을 끝낸다. 결과와 근거는 요청에 남는다.</td>
+            <td>묻지 않는다</td>
+          </tr>
+          <tr>
+            <td>권한이 더 필요하다<br><span style="font-weight:400;color:var(--muted)">그 팀원에게 이미 부여된 항목</span></td>
+            <td>배정을 중단하고 그 항목을 더한 범위로 같은 팀원에게 다시 맡긴다.</td>
+            <td>묻지 않는다</td>
+          </tr>
+          <tr>
+            <td>권한이 더 필요하다<br><span style="font-weight:400;color:var(--muted)">작업마다 승인이 필요한 항목</span></td>
+            <td>승인을 요청한다. 승인하면 그 항목을 더한 범위로 다시 맡기고, 거절하면 범위는 그대로 두고 거절을 전한다. 같은 작업, 같은 팀원, 같은 내용이면 다시 맡겨도 승인을 다시 받지 않는다.</td>
+            <td><span class="chip mine">내 차례</span> 승인</td>
+          </tr>
+          <tr>
+            <td>권한이 더 필요하다<br><span style="font-weight:400;color:var(--muted)">부여되지 않은 항목, 목록에 없는 것, 밖으로 쓰는 것</span></td>
+            <td>질문으로 남긴다. 사용자가 팀원에게 부여하거나 허용 항목을 더해야 이어 간다. 채널에 글을 쓰거나 남에게 연락하는 권한은 첫 버전에서 팀원에게 넘기지 않는다.</td>
+            <td><span class="chip mine">내 차례</span> 질문</td>
+          </tr>
+          <tr>
+            <td>팀원을 쉬게 했거나, 부여를 거뒀거나, 허용 항목의 내용이 바뀌었다</td>
+            <td>배정을 중단하고, 지금 명부로 팀원과 넘길 권한을 다시 정해 맡긴다. 내용이 바뀐 항목의 승인은 다시 받는다.</td>
+            <td>정할 수 없을 때만</td>
+          </tr>
+          <tr>
+            <td>세션이 실패했거나 30분 동안 움직임이 없다</td>
+            <td>배정을 중단하고 같은 팀원에게 다시 맡긴다. 작업 폴더를 이어 쓴다. 연달아 두 번 실패하면 다시 맡기기를 멈춘다.</td>
+            <td>두 번 실패한 뒤 <span class="chip mine">내 차례</span> 질문</td>
+          </tr>
+          <tr>
+            <td>세션을 시작할 수 없다<br><span style="font-weight:400;color:var(--muted)">강제할 수 없는 권한 범위, 보호하는 폴더 등</span></td>
+            <td>범위를 바꿔 다시 시도하지 않는다. 까닭을 적어 배정을 중단한다.</td>
+            <td><span class="chip mine">내 차례</span> 질문</td>
+          </tr>
+          <tr>
+            <td>보고 없이 턴을 마쳤다</td>
+            <td>결과나 질문을 보고하라고 한 번 묻는다. 또 그러면 배정을 중단하고 다시 맡긴다.</td>
+            <td>묻지 않는다</td>
+          </tr>
+          <tr>
+            <td>일하고는 있는데 30분 동안 보고가 없다<br><span style="font-weight:400;color:var(--muted)">기다리는 후속 작업이 있거나 기한이 24시간 안일 때</span></td>
+            <td>하던 턴을 멈추고 상황을 묻는다.</td>
+            <td>묻지 않는다</td>
+          </tr>
+          <tr>
+            <td>맡길 팀원을 정할 수 없다</td>
+            <td>추측으로 배정하지 않고 질문으로 남긴다.</td>
+            <td><span class="chip mine">내 차례</span> 질문</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="figure-note">작업 폴더는 작업마다 하나이고, 같은 작업을 다시 맡으면 팀원이 달라도 이어 쓴다. 한 작업에 진행 중인 배정은 하나뿐이며, 동시에 진행하는 배정은 기본 넷까지다. 사용자가 보류하거나 끝내기로 정해 배정이 중단되는 경우는 아래 표에 있다.</div>
+  </figure>
+
+  <figure>
     <figcaption>사용자가 중간에 끼어들 때 <span>사용자가 정한 것은 비서의 판단보다 앞선다</span></figcaption>
     <div class="scroll">
       <table>
@@ -364,36 +431,42 @@
         <tbody>
           <tr>
             <td>작업 하나를 보류한다</td>
-            <td>그 작업의 팀원만 멈춘다. 다른 작업은 계속한다. 사용자가 정해 둔 재개 조건이 기록에서 확인되면 푼다.</td>
+            <td>그 작업의 배정만 중단한다. 다른 작업은 계속한다. 사용자가 정해 둔 재개 조건이 기록에서 확인되면 풀고, 풀리면 같은 팀원에게 다시 맡긴다. 풀리지 않은 질문과 이미 받은 승인은 그대로 이어진다.</td>
             <td><span class="chip prog">진행 중</span> <span class="chip hold">보류 · 로그 조사</span> 보류한 작업의 이름이 함께 보인다. 다른 작업은 제 표시대로 남는다. 예: <span class="chip mine">내 차례</span> 회신 초안 검토</td>
             <td rowspan="2">사용자가 풀거나 재개 조건이 이루어질 때까지</td>
           </tr>
           <tr>
             <td>요청 전체를 보류한다</td>
-            <td>그 요청의 팀원을 모두 멈춘다. 재개 조건이 기록에서 확인되면 푼다.</td>
+            <td>그 요청의 배정을 모두 중단한다. 재개 조건이 기록에서 확인되면 풀고 다시 맡긴다.</td>
             <td><span class="chip prog">진행 중</span> <span class="chip hold">보류 · 요청 전체</span> 모든 작업이 보류로 보이고 차례가 없다. 풀리지 않은 질문이나 승인이 있으면 내 차례는 남는다</td>
           </tr>
           <tr>
             <td>방향을 바꾼다</td>
-            <td>요청에 남기고, 그때 일하던 팀원에게 전달한다.</td>
+            <td>요청에 남기고, 그때 일하던 팀원에게 기다리지 않고 전달한다. 팀원이 일하는 중이면 하던 턴을 멈추고 전한다. 그 뒤에 새로 맡기는 배정의 처음 지시에도 담는다.</td>
             <td><span class="chip prog">진행 중</span> 방향 변경이 요청에 남는다</td>
             <td>그 요청에만 적용한다. 다음부터도 적용할지 함께 받는다</td>
           </tr>
           <tr>
             <td>값을 바로잡는다<br><span style="font-weight:400;color:var(--muted)">제목, 긴급도, 약속한 결과, 담당, 상태</span></td>
-            <td>그대로 반영한다. 근거 없이 덮어쓰지 않는다. 담당을 바꾼 작업은 맡긴 범위에서 빠져 팀원을 멈춘다.</td>
+            <td>그대로 반영한다. 근거 없이 덮어쓰지 않는다. 담당을 바꾼 작업은 맡긴 작업에서 빠져 배정을 중단한다.</td>
             <td>바로잡은 값과 사용자가 정했다는 표시</td>
             <td>긴급도 같은 지시는 사용자가 풀 때까지. 상태 같은 사실은 그 뒤의 새 기록이 생길 때까지</td>
           </tr>
           <tr>
+            <td>맡긴 범위를 바꾸거나 거둔다</td>
+            <td>그 범위를 따르던 배정을 중단한다. 바꿨으면 팀원과 넘길 권한을 다시 골라 맡기고, 거뒀으면 더 맡지 않는다. 대상이 사라진 질문과 승인은 사유를 적어 거둔다.</td>
+            <td><span class="chip prog">진행 중</span> 맡긴 작업이 달라진다. 거둔 질문과 승인은 내 차례에서 빠지고 이력에 남는다</td>
+            <td>사용자가 다시 정할 때까지. 맡긴 범위는 사용자만 정한다</td>
+          </tr>
+          <tr>
             <td>맡지 않기로 정한다</td>
-            <td>진행 중인 팀원을 멈춘다. 그 결정이 요청자에게 전달된 것을 확인하면 닫는다.</td>
+            <td>진행 중인 배정을 중단한다. 그 결정이 요청자에게 전달된 것을 확인하면 닫는다.</td>
             <td><span class="chip prog">진행 중</span> <span class="chip end">끝내기로 정함 · 맡지 않음</span> 남은 작업은 멈춰야 함. 남은 확인: 요청자에게 전달</td>
             <td rowspan="2">사용자가 거둘 때까지. 비서는 거둘 수 없다</td>
           </tr>
           <tr>
             <td>이관하기로 정한다<br><span style="font-weight:400;color:var(--muted)">넘겨받는 쪽을 함께 정한다</span></td>
-            <td>진행 중인 팀원을 멈춘다. 그 결정이 요청자에게 전달된 것과 넘겨받는 쪽이 인수한 것을 모두 확인해야 닫는다.</td>
+            <td>진행 중인 배정을 중단한다. 그 결정이 요청자에게 전달된 것과 넘겨받는 쪽이 인수한 것을 모두 확인해야 닫는다.</td>
             <td><span class="chip prog">진행 중</span> <span class="chip end">끝내기로 정함 · 이관</span> 남은 작업은 멈춰야 함. 남은 확인: 요청자에게 전달, 넘겨받는 쪽의 인수</td>
           </tr>
           <tr>
@@ -404,7 +477,7 @@
           </tr>
           <tr>
             <td>요청 전체를 끝났다고<br>직접 표시한다</td>
-            <td>기록 확인을 기다리지 않고, 완료에 필요한 확인을 모두 사용자가 확인한 것으로 채워 닫는다. 진행 중인 팀원은 멈춘다. 기록이 어긋나도 스스로 다시 열지 않고 어긋난 점을 남긴다.</td>
+            <td>기록 확인을 기다리지 않고, 완료에 필요한 확인을 모두 사용자가 확인한 것으로 채워 닫는다. 진행 중인 배정은 중단한다. 기록이 어긋나도 스스로 다시 열지 않고 어긋난 점을 남긴다.</td>
             <td><span class="chip done">닫힘 · 완료</span> 사용자가 표시한 완료</td>
             <td>사용자가 다시 열 때까지</td>
           </tr>
@@ -417,7 +490,7 @@
         </tbody>
       </table>
     </div>
-    <div class="figure-note">비서가 스스로 판단할 수 없는 것은 추측으로 정하지 않고 확인할 사항으로 남겨 묻는다. 질문과 승인은 요청을 내 차례로 만들고, 사용자가 답하면 비서가 그 결정대로 이어 간다.</div>
+    <div class="figure-note">비서가 스스로 판단할 수 없는 것은 추측으로 정하지 않고 확인할 사항으로 남겨 묻는다. 질문과 승인은 요청을 내 차례로 만들고, 사용자가 답하면 비서가 그 결정대로 이어 간다. 배정을 중단할 때 팀원에게 멈추라는 글을 따로 보내지 않고 세션을 끝낸다.</div>
   </figure>
 </main>
 </body>
