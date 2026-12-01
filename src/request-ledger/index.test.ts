@@ -30,9 +30,10 @@ test("package.json의 스크립트가 공통 규약의 명령 절과 같다", ()
   });
 });
 
-test("실행 의존성은 없고 개발 의존성은 셋이다", () => {
+test("실행 의존성은 공통 규약의 @getpaseo/client 하나이고 개발 의존성은 셋이다", () => {
   const pkg = readPackageJson();
-  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), []);
+  // 공통 규약(docs/spec/SPEC.md "기술 스택")이 허용한 실행 의존성은 agent-runtime의 @getpaseo/client 하나다.
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), ["@getpaseo/client"]);
   assert.deepEqual(Object.keys(pkg.devDependencies ?? {}).sort(), [
     "@biomejs/biome",
     "@types/node",
