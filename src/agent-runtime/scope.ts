@@ -239,7 +239,11 @@ function normalizeNetwork(network: ScopeNetwork): ScopeNetwork {
   return [...new Set(domains)].sort();
 }
 
-function normalizePaths(paths: readonly string[], item: "read" | "write"): string[] {
+function normalizePaths(
+  paths: readonly string[],
+  item: "read" | "write",
+  resolve: (path: string) => string,
+): string[] {
   if (!Array.isArray(paths)) {
     throw new RuntimeError(
       "invalid_argument",
@@ -250,7 +254,7 @@ function normalizePaths(paths: readonly string[], item: "read" | "write"): strin
   return withoutOverlaps(
     paths.map((path) => {
       assertString(path, `범위의 ${item} 경로`);
-      const real = realPathOf(path);
+      const real = resolve(path);
       if (hasPatternChars(path) || hasPatternChars(real)) {
         throw new RuntimeError(
           "invalid_argument",
@@ -269,6 +273,14 @@ function normalizePaths(paths: readonly string[], item: "read" | "write"): strin
  * 읽지 않는다. 그래서 그 환경 변수가 없는 곳에서도 범위를 견줄 수 있다. 모양이 계약과 다르면 `invalid_argument`다.
  */
 export function normalizeScope(scope: Scope): Scope {
+  return normalizeScopeWith(scope, realPathOf);
+}
+
+/**
+ * `normalizeScope`와 같되 경로를 실제 경로로 푸는 함수를 받는다. 런타임은 경로마다 한 번만 풀어 그 결과를 검사와
+ * 보관과 구동기에 함께 쓰려고 이것을 부른다. 공개 계약이 아니다.
+ */
+export function normalizeScopeWith(scope: Scope, resolve: (path: string) => string): Scope {
   if (typeof scope !== "object" || scope === null) {
     throw new RuntimeError("invalid_argument", "범위가 없다");
   }
@@ -297,8 +309,8 @@ export function normalizeScope(scope: Scope): Scope {
     }
   }
   return {
-    read: normalizePaths(scope.read, "read"),
-    write: normalizePaths(scope.write, "write"),
+    read: normalizePaths(scope.read, "read", resolve),
+    write: normalizePaths(scope.write, "write", resolve),
     commands: scope.commands,
     network: normalizeNetwork(scope.network),
     tools,
@@ -337,12 +349,28 @@ export function checkProtectedPaths(input: {
   readonly butlerHome: string;
   readonly personalDirs: readonly string[];
 }): void {
-  const protectedDirs = [input.butlerHome, ...input.personalDirs].map((dir) => realPathOf(dir));
   const folders = [...input.scope.read, ...input.scope.write].map((given) => ({
     given,
     real: realPathOf(given),
   }));
-  const touch = findProtectedTouch(folders, protectedDirs);
+  checkProtectedFolders({
+    folders,
+    butlerHome: input.butlerHome,
+    personalDirs: input.personalDirs,
+  });
+}
+
+/**
+ * `checkProtectedPaths`와 같되 범위의 폴더를 이미 실제 경로로 푼 짝(적힌 폴더와 실제 경로)으로 받는다. 런타임은 범위를
+ * 정규 형태로 바꿀 때 푼 그 실제 경로로 검사해, 검사한 값과 구동기에 넘기는 값이 같게 한다.
+ */
+export function checkProtectedFolders(input: {
+  readonly folders: readonly { readonly given: string; readonly real: string }[];
+  readonly butlerHome: string;
+  readonly personalDirs: readonly string[];
+}): void {
+  const protectedDirs = [input.butlerHome, ...input.personalDirs].map((dir) => realPathOf(dir));
+  const touch = findProtectedTouch(input.folders, protectedDirs);
   if (touch !== null) {
     throw new RuntimeError(
       "protected_path",

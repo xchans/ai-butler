@@ -1,7 +1,8 @@
 // 세션의 제출함. 보고 도구가 받은 보고를 파일로 남기고, 런타임이 읽어 간다.
 //
 // 제출함은 세션마다 폴더 하나다(`$AI_BUTLER_HOME/agent-runtime/inbox/<세션>/`, 0700). 안에 있는 것:
-//   turn.json                         지금 턴의 번호. 런타임이 `start`와 `send`에서 올려 적는다(writeTurn)
+//   turn.json                         지금 턴의 번호. 런타임이 `start`와 `send`에서 올려 적는다(ensureTurn, openNextTurn).
+//                                     지시를 전하지 못했으면 런타임의 맞추기가 앞 턴으로 되돌린다(reconcileInbox)
 //   closed                            있으면 닫힌 제출함이다. 런타임이 세션을 끝낼 때 만든다(closeInbox)
 //   report-<턴>-<차례>-<종류>.json      보고 하나. 보고 도구가 임시 이름으로 쓴 뒤 이름을 바꾼다
 //   final-<턴>.json                   그 턴에 질문이나 결과를 받았다는 표식. 그 보고 파일과 같은 내용(하드 링크)이다
@@ -9,7 +10,8 @@
 //   lock                              쓰기를 한 번에 하나로 줄 세우는 잠금(O_EXLOCK). 세션 하나에 보고 도구가 둘 떠도 겹치지 않는다
 //   .tmp-*                            쓰는 중인 파일. 읽는 함수는 보지 않는다
 //
-// 표식은 보고 파일과 따로 남고 턴이 바뀔 때까지 지우지 않는다. 런타임이 보고 파일을 치운 뒤 보고 도구가 다시 떠도 같은
+// 표식은 보고 파일과 따로 남는다. 런타임이 턴 번호를 올릴 때는 지우지 않고, 지시가 전해진 것이 확정된 뒤에
+// 치운다(clearFinalsBefore). 지시를 전하지 못해 앞 턴으로 되돌려도 그 턴에 두 번 받지 않는다. 런타임이 보고 파일을 치운 뒤 보고 도구가 다시 떠도 같은
 // 턴에 질문이나 결과를 두 번 받지 않는다. 보고 파일과 표식 가운데 하나만 남은 채 보고 도구가 죽었어도, 읽는 함수는 그
 // 턴의 질문이나 결과를 많아야 하나 내놓고(남은 쪽에서 같은 키로), 보고 도구는 그것이 있으니 더 받지 않는다.
 import { randomBytes } from "node:crypto";
@@ -22,11 +24,13 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   unlink,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { RuntimeError } from "./errors.ts";
+import { narrowPrivate } from "./private-path.ts";
 import type { Artifact, ReportKind } from "./types.ts";
 
 export const REPORT_KINDS: readonly ReportKind[] = ["progress", "question", "result"];
@@ -123,17 +127,35 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-/** 임시 이름으로 쓴 뒤 이름을 바꾼다. 읽는 쪽은 쓰다 만 내용을 보지 않는다. */
+/**
+ * 임시 이름으로 쓴 뒤 이름을 바꾼다. 읽는 쪽은 쓰다 만 내용을 보지 않는다. 실패하면 임시 파일을 치운다(치우다 실패하는
+ * 것은 잇단 실패라 그대로 둔다).
+ */
 async function writeAtomic(dir: string, name: string, text: string): Promise<void> {
   const tmp = join(dir, `${TMP_PREFIX}${randomBytes(8).toString("hex")}`);
+  await writeTmp(tmp, text);
+  try {
+    await rename(tmp, join(dir, name));
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
+/** 임시 파일을 만들어 쓰고 디스크에 내린다. 실패하면 그 임시 파일을 치우고 던진다. */
+async function writeTmp(tmp: string, text: string): Promise<void> {
   const handle = await open(tmp, "wx", 0o600);
   try {
-    await handle.writeFile(text, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.writeFile(text, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
   }
-  await rename(tmp, join(dir, name));
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -175,7 +197,9 @@ async function withLock<T>(dir: string, body: () => Promise<T>): Promise<T> {
   try {
     return await body();
   } finally {
-    await handle.close();
+    // 잠금은 닫아서 푼다. 닫다 난 오류는 본문의 결과(받았다는 답이나 본문의 오류)를 바꾸지 않는다. 운영체제는 닫기가
+    // 오류를 알려도 파일을 닫으므로 잠금은 풀린다.
+    await handle.close().catch(() => {});
   }
 }
 
@@ -184,9 +208,13 @@ async function readTurn(dir: string): Promise<number | null> {
   return value !== null && Number.isInteger(value.turn) ? (value.turn as number) : null;
 }
 
-/** 제출함을 만든다. 폴더는 0700이다. 이미 있으면 그대로 둔다. 런타임이 세션을 띄우기 전에 부른다. */
+/**
+ * 제출함을 만든다. 폴더는 0700이다. 이미 있으면 그대로 두되 권한이 넓으면 0700으로 좁힌다(좁히지 못하거나 주인이
+ * 다르면 오류다). 런타임이 세션을 띄우기 전에 부른다.
+ */
 export async function createInbox(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  narrowPrivate(dir, "dir");
 }
 
 /**
@@ -205,20 +233,171 @@ export async function writeTurn(dir: string, turn: number): Promise<void> {
         `턴 번호는 앞 번호(${current})보다 커야 한다: ${turn}`,
       );
     }
-    await writeAtomic(dir, TURN_FILE, JSON.stringify({ turn }));
-    // 지나간 턴의 표식은 더 쓸 데가 없다. 그 턴에 두 번 받지 않게 막는 것이 표식의 일인데 턴이 바뀌었고, 부르는 쪽은
-    // 턴을 올리기 전에 남은 보고를 보관에 옮겼다. 보고 파일이 아직 남아 있어도 그 파일에서 같은 키로 읽힌다.
-    for (const name of await readdir(dir)) {
-      const match = FINAL_PATTERN.exec(name);
-      if (match !== null && Number(match[1]) < turn) {
-        await unlink(join(dir, name)).catch((error: unknown) => {
-          if (codeOf(error) !== "ENOENT") {
-            throw error;
-          }
-        });
-      }
+    await setTurn(dir, turn);
+    await removeFinalsBefore(dir, turn);
+  });
+}
+
+/**
+ * 턴 번호가 `turn`보다 작으면 `turn`으로 올린다. 이미 그 번호이거나 더 크면 그대로 둔다. 런타임이 `start`와 `send`에서
+ * 실행 도구에 지시를 보내기 전에 부른다. 보내기가 실패해 다시 부를 때 같은 번호로 다시 불러도 된다.
+ */
+export async function ensureTurn(dir: string, turn: number): Promise<void> {
+  if (!Number.isInteger(turn) || turn < 1 || turn > 99_999_999) {
+    throw new RuntimeError("invalid_argument", `턴 번호는 1 이상의 정수여야 한다: ${turn}`);
+  }
+  await withLock(dir, async () => {
+    const current = await readTurn(dir);
+    if (current === null || current < turn) {
+      await setTurn(dir, turn);
     }
   });
+}
+
+/** `openNextTurn`의 답. 막혔으면 아무것도 쓰지 않았다. `declined`이면 `record`가 적지 않아 턴을 올리지 않았다 */
+export type OpenNextTurn = "opened" | "blocked" | "declined";
+
+/**
+ * 다음 턴을 연다. 제출함의 잠금을 잡은 채로 제출함의 보고를 읽어 `blocked`에 묻고, 막히면 아무것도 쓰지 않고
+ * `blocked`다. 막히지 않으면 `record`(보관에 시도를 적는 일)를 부르고, 그것이 적었을 때만 턴 번호를 `turn`으로 올린다
+ * (이미 그 번호 이상이면 그대로). `record`가 던지면 제출함은 건드리지 않은 채로 그 오류로 끝난다. 보고 도구도 같은
+ * 잠금 안에서 턴 번호를 읽고 보고를 받아들이므로, 보고는 판정 앞에 앞 턴으로 들어와 판정에 보이거나, 올린 뒤에 다음
+ * 턴의 것으로 들어온다. 그 사이에 끼는 보고가 없다.
+ */
+export async function openNextTurn(
+  dir: string,
+  turn: number,
+  steps: {
+    readonly blocked: (reports: readonly InboxReport[]) => boolean;
+    readonly record: () => boolean;
+  },
+): Promise<OpenNextTurn> {
+  if (!Number.isInteger(turn) || turn < 1 || turn > 99_999_999) {
+    throw new RuntimeError("invalid_argument", `턴 번호는 1 이상의 정수여야 한다: ${turn}`);
+  }
+  return withLock(dir, async () => {
+    const reports = await readReports(dir);
+    if (steps.blocked(reports)) {
+      return "blocked";
+    }
+    if (!steps.record()) {
+      return "declined";
+    }
+    const current = await readTurn(dir);
+    if (current === null || current < turn) {
+      await setTurn(dir, turn);
+    }
+    return "opened";
+  });
+}
+
+/** 맞추기가 잠금 안에서 보는 제출함: 지금 턴의 번호와, 턴마다 공개된 보고(보고 파일이나 질문·결과의 표식)가 있는지 */
+export type InboxView = {
+  readonly turn: number | null;
+  readonly published: (turn: number) => boolean;
+  /** `turn`보다 앞 턴의 표식이 남아 있는지 */
+  readonly hasFinalBefore: (turn: number) => boolean;
+};
+
+/**
+ * 맞추기가 제출함에 할 일. `revert`는 턴 번호를 `to`로 되돌린다. 그 턴의 차례는 이미 준 키와 겹치지 않게 보관에 옮긴
+ * 차례(`storedMaxSeq`)와 파일의 차례 가운데 큰 것의 다음부터 다시 준다. `afterRevert`는 되돌린 뒤 잠금 안에서 부른다.
+ * `clearFinalsBefore`는 그보다 앞 턴의 표식을 치운다.
+ */
+export type InboxFix =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "revert";
+      readonly to: number;
+      readonly storedMaxSeq: number;
+      readonly afterRevert?: () => void;
+    }
+  | { readonly kind: "clearFinalsBefore"; readonly turn: number };
+
+/** 잠금 안에서 지금 턴의 번호와 파일 이름을 읽는다. */
+async function readView(dir: string): Promise<InboxView> {
+  const turn = await readTurn(dir);
+  const names = await readdir(dir);
+  return {
+    turn,
+    published: (target) =>
+      names.includes(finalName(target)) ||
+      names.some((name) => {
+        const match = REPORT_PATTERN.exec(name);
+        return match !== null && Number(match[1]) === target;
+      }),
+    hasFinalBefore: (target) =>
+      names.some((name) => {
+        const match = FINAL_PATTERN.exec(name);
+        return match !== null && Number(match[1]) < target;
+      }),
+  };
+}
+
+/**
+ * 런타임의 맞추기가 부른다. 제출함의 잠금을 잡은 채로 지금 턴과 공개된 보고를 읽어 `decide`에 넘기고(보관의 쓰기는
+ * `decide`가 한다), 돌려받은 대로 제출함에 쓴다. 보고 도구도 같은 잠금 안에서 턴 번호를 읽고 보고를 받아들이므로,
+ * 읽은 뒤부터 쓸 때까지 새로 받아들여지는 보고가 없다. 차례 파일은 예약일 뿐이어서 받아들인 증거로 보지 않는다.
+ */
+export async function reconcileInbox(
+  dir: string,
+  decide: (view: InboxView) => InboxFix,
+): Promise<InboxFix["kind"]> {
+  return withLock(dir, async () => {
+    const view = await readView(dir);
+    const fix = decide(view);
+    if (fix.kind === "revert") {
+      // 되돌린 턴에 지금까지 준 가장 큰 차례를 모든 근거(그 턴의 차례 파일, 남은 보고 파일, 표식, 보관에 옮긴 것)에서
+      // 구하고, 차례 파일이 스스로 그다음을 말하게 한다. 남은 보고 파일과 표식은 collect가 곧 치우므로 그것에 기대어 쓰기를
+      // 건너뛰지 않는다. 그 턴에 준 키가 하나도 없으면 쓰지 않는다: 아무것도 받지 않은 채 실패한 send 뒤에는 제출함이
+      // 부르기 전과 같다.
+      const names = await readdir(dir);
+      const { saved, given } = await seqState(dir, fix.to, names);
+      const last = Math.max(given, saved === null ? 0 : saved - 1, fix.storedMaxSeq);
+      if (last > 0 && (saved === null || saved < last + 1)) {
+        await writeAtomic(dir, SEQ_FILE, JSON.stringify({ turn: fix.to, next: last + 1 }));
+      }
+      await setTurn(dir, fix.to);
+      fix.afterRevert?.();
+    } else if (fix.kind === "clearFinalsBefore") {
+      await removeFinalsBefore(dir, fix.turn);
+    }
+    return fix.kind;
+  });
+}
+
+/** `turn`보다 앞 턴의 표식을 치운다. 런타임이 지시가 전해진 것을 확정한 뒤에 부른다. */
+export async function clearFinalsBefore(dir: string, turn: number): Promise<void> {
+  await withLock(dir, async () => {
+    await removeFinalsBefore(dir, turn);
+  });
+}
+
+/** 턴 번호를 적는다. 잠금 안에서 부른다. */
+async function setTurn(dir: string, turn: number): Promise<void> {
+  await writeAtomic(dir, TURN_FILE, JSON.stringify({ turn }));
+}
+
+/**
+ * 지나간 턴의 표식을 치운다. 잠금 안에서 부른다. 그 턴에 두 번 받지 않게 막는 것이 표식의 일인데 턴이 바뀌었고, 부르는
+ * 쪽은 남은 보고를 보관에 옮겼다. 보고 파일이 아직 남아 있어도 그 파일에서 같은 키로 읽힌다.
+ */
+async function removeFinalsBefore(dir: string, turn: number): Promise<void> {
+  for (const name of await readdir(dir)) {
+    const match = FINAL_PATTERN.exec(name);
+    if (match !== null && Number(match[1]) < turn) {
+      await unlink(join(dir, name)).catch((error: unknown) => {
+        if (codeOf(error) !== "ENOENT") {
+          throw error;
+        }
+      });
+    }
+  }
+}
+
+/** 임자 없는 제출함을 통째로 치운다. 세션이 생긴 적이 없는 제출함에만 부른다(정당한 보고가 있을 수 없다). */
+export async function removeInbox(dir: string): Promise<void> {
+  await rm(dir, { recursive: true, force: true });
 }
 
 /** 제출함을 닫는다. 그 뒤로는 보고를 받지 않는다. 런타임이 세션을 끝낼 때 부른다. 다시 불러도 된다. */
@@ -241,22 +420,36 @@ function finalTaken(turn: number, names: readonly string[]): boolean {
 
 /** 그 턴에서 다음에 줄 차례. 적어 둔 차례와 남아 있는 파일의 차례 가운데 큰 것의 다음이다. */
 async function nextSeq(dir: string, turn: number, names: readonly string[]): Promise<number> {
-  const saved = (await readJson(join(dir, SEQ_FILE))) as { turn?: unknown; next?: unknown } | null;
-  let next =
-    saved !== null && saved.turn === turn && Number.isInteger(saved.next)
-      ? (saved.next as number)
-      : 1;
+  const { saved, given } = await seqState(dir, turn, names);
+  return Math.max(saved ?? 1, given + 1);
+}
+
+/**
+ * `turn`의 차례의 근거. `saved`는 차례 파일이 그 턴의 것일 때 적힌 다음 차례(아니면 `null`), `given`은 남은 보고 파일과
+ * 표식이 쓴 가장 큰 차례(없으면 0)다. 보고 파일과 표식은 collect가 치우면 사라진다.
+ */
+async function seqState(
+  dir: string,
+  turn: number,
+  names: readonly string[],
+): Promise<{ saved: number | null; given: number }> {
+  const file = (await readJson(join(dir, SEQ_FILE))) as { turn?: unknown; next?: unknown } | null;
+  const saved =
+    file !== null && file.turn === turn && Number.isInteger(file.next)
+      ? (file.next as number)
+      : null;
+  let given = 0;
   for (const name of names) {
     const match = REPORT_PATTERN.exec(name);
     if (match !== null && Number(match[1]) === turn) {
-      next = Math.max(next, Number(match[2]) + 1);
+      given = Math.max(given, Number(match[2]));
     }
   }
   const marker = (await readJson(join(dir, finalName(turn)))) as { seq?: unknown } | null;
   if (marker !== null && Number.isInteger(marker.seq)) {
-    next = Math.max(next, (marker.seq as number) + 1);
+    given = Math.max(given, marker.seq as number);
   }
-  return next;
+  return { saved, given };
 }
 
 /**
@@ -303,18 +496,20 @@ export async function acceptReport(
       receivedAt: now().toISOString(),
     });
     const tmp = join(dir, `${TMP_PREFIX}${randomBytes(8).toString("hex")}`);
-    const handle = await open(tmp, "wx", 0o600);
-    try {
-      await handle.writeFile(body, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
+    await writeTmp(tmp, body);
     try {
       if (isFinal(input.kind)) {
         await link(tmp, join(dir, finalName(turn)));
       }
-      await link(tmp, join(dir, key));
+      try {
+        await link(tmp, join(dir, key));
+      } catch (error) {
+        // 받지 못했다고 답하므로 먼저 남긴 표식도 거둔다. 거두지 못하면(잇단 실패) 표식에서 그 보고가 읽힌다.
+        if (isFinal(input.kind)) {
+          await unlink(join(dir, finalName(turn))).catch(() => {});
+        }
+        throw error;
+      }
     } finally {
       await unlink(tmp).catch(() => {});
     }
@@ -367,6 +562,23 @@ function parseReport(
  * 다시 나오며, 런타임은 키로 한 번만 옮긴다.
  */
 export async function readInbox(dir: string): Promise<InboxReport[]> {
+  return readReports(dir);
+}
+
+/**
+ * 런타임이 제출함의 보고를 보관에 옮길 때 부른다. 제출함의 잠금을 잡은 채로 보고를 읽어 `take`에 넘기고 그 값을 돌려준다.
+ * 보고 도구는 같은 잠금 안에서 보고를 쓰므로, 쓰는 중인 상태(질문·결과의 표식만 걸리고 보고 파일은 아직인 순간)를 읽지
+ * 않는다. 잠금이 풀려 있는데 표식만 있으면 쓰던 프로세스가 죽은 것이고, 그 보고는 표식에서 읽는다(1단계의 복구).
+ */
+export async function takeReports<T>(
+  dir: string,
+  take: (reports: readonly InboxReport[]) => T,
+): Promise<T> {
+  return withLock(dir, async () => take(await readReports(dir)));
+}
+
+/** `readInbox`의 본체. 잠금은 부르는 쪽이 정한다. */
+async function readReports(dir: string): Promise<InboxReport[]> {
   const names = await readdir(dir);
   const reports = new Map<string, InboxReport>();
   for (const name of names) {

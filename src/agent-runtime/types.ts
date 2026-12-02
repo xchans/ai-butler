@@ -90,3 +90,14 @@ export type Signal = {
    */
   readonly detail: string | null;
 };
+
+/** 팀원. 식별자는 부르는 쪽이 준다. 이름과 지침은 세션을 처음 띄울 때 받은 것을 쓴다. */
+export type Teammate = {
+  readonly id: string;
+  readonly name: string;
+  /** 팀원의 지침. 구동기가 시스템 프롬프트로 넘긴다 */
+  readonly instructions: string;
+};
+
+/** 지시(`instruction`). 세션에 보내는 글이다. 식별자는 부르는 쪽이 준다. */
+export type Instruction = { readonly id: string; readonly text: string };
