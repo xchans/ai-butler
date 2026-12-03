@@ -136,7 +136,12 @@ export type RuntimeStore = {
    * 시각은 시도를 적은 때이고, 그것을 돌려준다. 앞 턴들은 끝났으므로 이미 옮긴 그 턴들의 질문과 결과에 내놓을 수 있는
    * 때를 채운다(끝난 턴의 질문과 결과는 언제나 내놓을 수 있는 때를 가진다).
    */
-  finishDelivery(record: { assignmentId: string; instructionId: string }): string;
+  finishDelivery(record: {
+    assignmentId: string;
+    instructionId: string;
+    /** 세션의 상태(실패, 잃어버림)와 턴을 바꾸지 않고 지시만 전해진 것으로 적는다. 끝내는 중의 확인에 쓴다 */
+    keepStatus?: boolean;
+  }): string;
   /** 전하기가 확실히 실패했다. 전하는 중인 그 지시를 지운다 */
   abandonDelivery(assignmentId: string, instructionId: string): void;
   /**
@@ -162,8 +167,13 @@ export type RuntimeStore = {
    * 바꾸지 않는다. 한 트랜잭션이다.
    */
   closeSession(assignmentId: string, status: "ended" | "failed" | "lost", at: string): void;
-  /** 세션을 띄운 적 없는 배정을 끝낸 것으로 적는다. 이미 적었으면 그대로다 */
-  endUnlaunched(assignmentId: string, at: string): void;
+  /**
+   * 세션을 띄운 적 없는 배정을 끝낸 것으로 적는다. 이미 적었으면 그대로다. 띄우기를 시도만 한 세션이 남아 있으면 그
+   * 시도(세션과 처음 지시)를 같은 트랜잭션에서 지운다(실행 도구에 그 배정의 세션이 없음을 확인한 뒤에 부른다).
+   * 그 시도의 제출함에 받아 둔 보고(`reports`)는 같은 트랜잭션에서 보관에 옮기고 바로 내놓을 차례를 준다. 세션이 없어도
+   * 받았다고 답한 보고는 끝낸 뒤의 collect에 나온다.
+   */
+  endUnlaunched(assignmentId: string, at: string, reports?: readonly InboxReport[]): void;
   /** 세션을 띄운 적 없이 끝낸 배정인지 */
   isEndedUnlaunched(assignmentId: string): boolean;
   /** 그 턴의 보고를 보관에 옮긴 것이 있는지(받아들인 증거) */
@@ -557,6 +567,12 @@ export function openStore(options: {
         const ended = db
           .prepare("SELECT turn_ended_at FROM sessions WHERE assignment_id = ?")
           .get(record.assignmentId)?.turn_ended_at as string | null | undefined;
+        if (record.keepStatus === true) {
+          db.prepare("DELETE FROM pending_instructions WHERE assignment_id = ?").run(
+            record.assignmentId,
+          );
+          return pending.attemptedAt;
+        }
         fillEnded(record.assignmentId, pending.turn - 1, ended ?? pending.attemptedAt);
         const changed = db
           .prepare(
@@ -683,8 +699,48 @@ export function openStore(options: {
       });
     },
 
-    endUnlaunched(assignmentId: string, at: string): void {
+    endUnlaunched(assignmentId: string, at: string, reports: readonly InboxReport[] = []): void {
       write(() => {
+        const has = db.prepare("SELECT 1 FROM entries WHERE assignment_id = ? AND inbox_key = ?");
+        const insert = db.prepare(
+          `INSERT INTO entries (id, assignment_id, type, kind, content, artifacts, at, turn, seq, inbox_key, ready_at, order_no)
+           VALUES (?, ?, 'report', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        const ordered = [...reports].sort((a, b) => a.turn - b.turn || a.seq - b.seq);
+        for (const report of ordered) {
+          if (has.get(assignmentId, report.key) !== undefined) {
+            continue;
+          }
+          insert.run(
+            newId(),
+            assignmentId,
+            report.kind,
+            report.content,
+            JSON.stringify(report.artifacts),
+            report.receivedAt,
+            report.turn,
+            report.seq,
+            report.key,
+            report.kind === "progress" ? null : at > report.receivedAt ? at : report.receivedAt,
+            nextOrder(),
+          );
+        }
+        db.prepare(
+          "DELETE FROM pending_instructions WHERE assignment_id = ? AND EXISTS (SELECT 1 FROM sessions WHERE assignment_id = ? AND launched = 0)",
+        ).run(assignmentId, assignmentId);
+        const kept =
+          db.prepare("SELECT 1 FROM entries WHERE assignment_id = ? LIMIT 1").get(assignmentId) !==
+          undefined;
+        if (kept) {
+          // 보관한 보고가 그 시도의 줄을 가리키므로 줄을 지우지 않고 끝냄으로 둔다(띄운 적 없는 채로).
+          db.prepare(
+            "UPDATE sessions SET status = 'ended', turn_ended_at = COALESCE(turn_ended_at, ?) WHERE assignment_id = ? AND launched = 0",
+          ).run(at, assignmentId);
+        } else {
+          db.prepare("DELETE FROM sessions WHERE assignment_id = ? AND launched = 0").run(
+            assignmentId,
+          );
+        }
         db.prepare(
           "INSERT OR IGNORE INTO ended_assignments (assignment_id, ended_at) VALUES (?, ?)",
         ).run(assignmentId, at);

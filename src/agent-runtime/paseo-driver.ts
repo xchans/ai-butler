@@ -446,6 +446,17 @@ export function paseoDriverWith(
     return label;
   }
 
+  /** 배정의 꼬리표로 에이전트를 찾는다. 없으면 undefined다. */
+  async function findAgent(assignmentId: string): Promise<string | undefined> {
+    const found = await use("unreachable", "배정의 세션을 찾지 못했다", (api) =>
+      api.agents.list({
+        filter: { labels: { [ASSIGNMENT_LABEL]: assignmentId }, includeArchived: true },
+        includeBackground: true,
+      }),
+    );
+    return found.entries[0]?.agent.id;
+  }
+
   function hooksFor(assignmentId: string): { observeHooks?: Readonly<Record<string, unknown>> } {
     const observed = internals.observeHooks?.(assignmentId);
     return observed === undefined ? {} : { observeHooks: observed };
@@ -479,13 +490,7 @@ export function paseoDriverWith(
     },
 
     async launch(input: LaunchInput): Promise<LaunchResult> {
-      const found = await use("unreachable", "배정의 세션을 찾지 못했다", (api) =>
-        api.agents.list({
-          filter: { labels: { [ASSIGNMENT_LABEL]: input.assignmentId }, includeArchived: true },
-          includeBackground: true,
-        }),
-      );
-      const existing = found.entries[0]?.agent.id;
+      const existing = await findAgent(input.assignmentId);
       if (existing !== undefined) {
         watch(existing, input.assignmentId);
         return { sessionRef: existing };
@@ -608,6 +613,55 @@ export function paseoDriverWith(
       watched.delete(sessionRef);
       if (assignmentId !== null) {
         await rm(tmpPathOf(assignmentId), { recursive: true, force: true });
+      }
+    },
+
+    async find(assignmentId: string): Promise<string | null> {
+      return (await findAgent(assignmentId)) ?? null;
+    },
+
+    async delivered(sessionRef: string, instructionId: string): Promise<boolean> {
+      const timeline = await use("unreachable", "지시가 전해졌는지 읽지 못했다", async (api) => {
+        if ((await api.agents.ref(sessionRef).refresh()) === null) {
+          return null;
+        }
+        return readTimeline(api as unknown as AgentsApi, sessionRef, {
+          pageLimit: Number.POSITIVE_INFINITY,
+        });
+      });
+      if (timeline === null) {
+        return false;
+      }
+      if (instructionIdsOf(timeline.entries).includes(instructionId)) {
+        return true;
+      }
+      if (!timeline.complete) {
+        throw new RuntimeError(
+          "unreachable",
+          `세션 ${sessionRef}의 타임라인을 끝까지 읽지 못해 지시 ${instructionId}가 전해졌는지 가리지 못했다`,
+          sessionRef,
+        );
+      }
+      return false;
+    },
+
+    async check(): Promise<void> {
+      // 맺어 둔 연결은 데몬이 사라져도 호출이 실패하기 전에는 모른다. 읽기 하나로 확인하고, 실패해 연결을 버렸으면 한 번
+      // 더 맺어 본다(새로 맺을 때 버전을 확인한다).
+      const probe = () =>
+        use("unreachable", "실행 도구에 닿지 못했다", (api) =>
+          api.agents.list({
+            filter: { labels: { [ASSIGNMENT_LABEL]: "" }, includeArchived: false },
+            includeBackground: false,
+          }),
+        );
+      try {
+        await probe();
+      } catch (error) {
+        if (error instanceof RuntimeError && error.code === "version_mismatch") {
+          throw error;
+        }
+        await probe();
       }
     },
 

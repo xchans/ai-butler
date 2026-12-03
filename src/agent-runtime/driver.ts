@@ -7,6 +7,9 @@
 //   requestStop   ← `paseo stop` 명령(공개 SDK에 주 턴을 멈추는 함수가 없다)
 //   remove        ← deleteAgent. 이미 없는 것을 지우는 것은 성공이다
 //   readState     ← readAgentState. 데몬에 없으면 세션이 없음이다
+//   find          ← agents.list(배정의 꼬리표). 띄웠는지 확정되지 않은 배정을 `end`가 확정할 때 쓴다
+//   delivered     ← 타임라인에서 지시의 식별자를 찾기. 전해졌는지 확정되지 않은 지시를 `end`가 확정할 때 쓴다
+//   check         ← 연결을 맺고 읽기 하나. 닿는지와 버전이 맞는지를 본다
 //   attach        ← 실행 도구의 권한 요청을 런타임에 넘기고 그 답을 respondToPermission으로 돌려준다
 // 응답을 잃은 뒤 같은 호출을 다시 받았을 때 같은 일을 두 번 하지 않는 것은 작업 7에서 확인한 기능(배정의 꼬리표로
 // 에이전트를 찾기, 타임라인에서 지시의 식별자를 찾기)으로 구동기가 한다. 그래서 launch와 deliver의 계약에 적었다.
@@ -113,4 +116,13 @@ export type Driver = {
   remove(sessionRef: string): Promise<void>;
   /** 세션의 상태를 읽는다 */
   readState(sessionRef: string): Promise<DriverState>;
+  /** 실행 도구에서 그 배정의 세션을 찾는다. 없으면 null이다. 아무것도 바꾸지 않는다 */
+  find(assignmentId: string): Promise<string | null>;
+  /**
+   * 그 지시가 세션에 전해졌는지 실행 도구에서 읽는다. 세션이 없으면 false다. 끝까지 읽지 못해 가리지 못하면
+   * `unreachable`이다. 아무것도 바꾸지 않는다
+   */
+  delivered(sessionRef: string, instructionId: string): Promise<boolean>;
+  /** 실행 도구에 닿는지와 버전이 맞는지 본다. 닿으면 돌아오고, 아니면 `unreachable`이나 `version_mismatch`를 던진다 */
+  check(): Promise<void>;
 };

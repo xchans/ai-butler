@@ -27,9 +27,15 @@ import type { Instruction } from "./types.ts";
 
 /**
  * 실행 도구에 닿는 결과. `ok`는 정상, `unreachable`은 닿지 못함(아무 일도 일어나지 않음), `lost_response`는 닿아서 일은
- * 했는데 응답을 잃음(`unknown_outcome`), `version_mismatch`는 버전이 다름(아무 일도 일어나지 않음)이다.
+ * 했는데 응답을 잃음(`unknown_outcome`), `lost_request`는 닿았는지 모른 채 끊겼는데 실제로는 닿지 않음(`unknown_outcome`,
+ * 아무 일도 일어나지 않음), `version_mismatch`는 버전이 다름(아무 일도 일어나지 않음)이다.
  */
-export type FakeConnection = "ok" | "unreachable" | "lost_response" | "version_mismatch";
+export type FakeConnection =
+  | "ok"
+  | "unreachable"
+  | "lost_response"
+  | "lost_request"
+  | "version_mismatch";
 
 /** 멈춤 요청에 따를지. `obey`면 주 실행과 백그라운드 실행이 멎고, `ignore`면 요청만 받고 그대로 돈다. */
 export type FakeStopBehavior = "obey" | "ignore";
@@ -49,7 +55,15 @@ export type FakeDriverOptions = {
 
 /** 구동기의 메서드 하나를 부른 기록. 닿지 못한 것도 남는다. */
 export type FakeCall = {
-  readonly method: "launch" | "deliver" | "requestStop" | "remove" | "readState";
+  readonly method:
+    | "launch"
+    | "deliver"
+    | "requestStop"
+    | "remove"
+    | "readState"
+    | "find"
+    | "delivered"
+    | "check";
   /** 그 호출이 가리킨 배정. 가짜 구동기가 모르는 세션이면 null */
   readonly assignmentId: string | null;
   readonly connection: FakeConnection;
@@ -187,6 +201,12 @@ export function fakeDriver(options: FakeDriverOptions = {}): FakeDriver {
     }
     if (now === "version_mismatch") {
       throw new RuntimeError("version_mismatch", "가짜 실행 도구의 버전이 정해 둔 것과 다르다");
+    }
+    if (now === "lost_request") {
+      throw new RuntimeError(
+        "unknown_outcome",
+        "가짜 실행 도구에 닿았는지 모른 채 끊겼다(닿지 않았다)",
+      );
     }
     const result = effect();
     if (now === "lost_response") {
@@ -326,6 +346,27 @@ export function fakeDriver(options: FakeDriverOptions = {}): FakeDriver {
           error: session.error,
         };
       });
+    },
+
+    find(assignmentId: string): Promise<string | null> {
+      return reach("find", assignmentId, () => {
+        const session = byAssignment.get(assignmentId);
+        return session === undefined || session.gone ? null : session.sessionRef;
+      });
+    },
+
+    delivered(sessionRef: string, instructionId: string): Promise<boolean> {
+      const session = byRef.get(sessionRef);
+      return reach("delivered", session?.assignmentId ?? null, () => {
+        if (session === undefined || session.gone) {
+          return false;
+        }
+        return session.instructions.some((item) => item.id === instructionId);
+      });
+    },
+
+    check(): Promise<void> {
+      return reach("check", null, () => undefined);
     },
 
     setConnection(next: FakeConnection): void {

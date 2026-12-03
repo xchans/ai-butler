@@ -31,7 +31,7 @@ type FakeDaemon = {
   readonly commands: { file: string; args: readonly string[] }[];
   readonly opens: string[];
   /** 다음 SDK 호출 하나가 던진다 */
-  failNext: "create" | "refresh" | "send" | null;
+  failNext: "create" | "refresh" | "send" | "list" | null;
   version: string;
   statusFails: boolean;
 };
@@ -106,6 +106,7 @@ function fakeDaemon(): {
         return { id };
       },
       async list(options: { filter: { labels: Record<string, string> } }) {
+        fail("list");
         const entries = [...daemon.agents.values()]
           .filter((agent) =>
             Object.entries(options.filter.labels).every(([k, v]) => agent.labels[k] === v),
@@ -592,4 +593,44 @@ test("A1 더 막을 폴더가 절대 경로가 아니거나 패턴 글자가 있
     );
   }
   assert.equal(fakeDriver().supportTable.length, SUPPORT_TABLE.length);
+});
+
+test("B0 find는 배정의 꼬리표로 세션을 찾아 그 식별자를 주고 없으면 null이며, delivered는 타임라인에서 지시의 식별자를 찾아 전해졌는지 주고 세션이 없으면 false다. 둘 다 아무것도 바꾸지 않는다", async () => {
+  const s = setup();
+  try {
+    const { sessionRef } = await s.driver.launch(launchInput(s));
+    assert.equal(await s.driver.find("as-ex-1"), sessionRef);
+    assert.equal(await s.driver.find("as-ex-none"), null);
+    assert.equal(await s.driver.delivered(sessionRef, "as-ex-1-in-1"), true);
+    assert.equal(await s.driver.delivered(sessionRef, "in-2"), false);
+    assert.equal(s.daemon.created.length, 1);
+    assert.deepEqual(s.daemon.sent, []);
+    s.daemon.agents.delete(sessionRef);
+    assert.equal(await s.driver.delivered(sessionRef, "as-ex-1-in-1"), false);
+    s.daemon.failNext = "refresh";
+    await expectCode(s.driver.delivered(sessionRef, "as-ex-1-in-1"), "unreachable");
+    s.daemon.failNext = "list";
+    await expectCode(s.driver.find("as-ex-1"), "unreachable");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("B0 check는 닿으면 돌아오고, 닿지 못하면 unreachable, 버전이 다르면 version_mismatch다. 맺어 둔 연결의 읽기가 실패하면 다시 맺어 버전을 본다", async () => {
+  const s = setup();
+  try {
+    await s.driver.check();
+    s.daemon.statusFails = true;
+    s.daemon.failNext = "list";
+    await expectCode(s.driver.check(), "unreachable");
+    s.daemon.statusFails = false;
+    await s.driver.check();
+    s.daemon.version = "0.0.1";
+    s.daemon.failNext = "list";
+    await expectCode(s.driver.check(), "version_mismatch");
+    s.daemon.version = PASEO_VERSION;
+    await s.driver.check();
+  } finally {
+    s.cleanup();
+  }
 });

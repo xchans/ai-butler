@@ -96,7 +96,7 @@ function checkedActor(actor: Actor): Actor {
   const given: unknown = actor;
   if (typeof given === "object" && given !== null) {
     const { kind, via, module } = given as Record<string, unknown>;
-    if (kind === "user" && (via === "web" || via === "skill")) {
+    if (kind === "user" && (via === "web" || via === "skill" || via === "command")) {
       return { kind, via };
     }
     // 공백뿐인 이름은 어느 모듈이 썼는지 알 수 없으므로 빈 이름과 같이 본다.
@@ -106,7 +106,7 @@ function checkedActor(actor: Actor): Actor {
   }
   throw new LedgerError(
     "invalid_actor",
-    "쓰기는 주체를 밝혀야 한다. 사용자는 창구(web, skill)를, 비서는 모듈 이름을 적는다",
+    "쓰기는 주체를 밝혀야 한다. 사용자는 창구(web, skill, command)를, 비서는 모듈 이름을 적는다",
   );
 }
 

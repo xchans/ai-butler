@@ -1,0 +1,39 @@
+{
+  "permits": [
+    {
+      "name": "작업 폴더 안에서 명령 실행하기",
+      "description": "샌드박스 안에서 명령을 실행한다. 네트워크는 닫혀 있다",
+      "content": { "commands": "sandboxed" },
+      "approval": "none",
+      "outward": false
+    },
+    {
+      "name": "자료 폴더 읽기",
+      "description": "자료 폴더의 파일을 읽기만 한다",
+      "content": { "read": ["/Users/example/자료"] },
+      "approval": "none"
+    },
+    {
+      "name": "보고서 폴더에 쓰기",
+      "description": "보고서 폴더에 파일을 만들고 고친다",
+      "content": { "write": ["/Users/example/보고서"] },
+      "approval": "none"
+    }
+  ],
+  "teammates": [
+    {
+      "name": "민지",
+      "role": "자료 정리",
+      "guidelines": ["표로 정리한다", "출처를 적는다"],
+      "execution": { "agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium" },
+      "permits": ["작업 폴더 안에서 명령 실행하기", "자료 폴더 읽기"]
+    },
+    {
+      "name": "준호",
+      "role": "보고서 초안",
+      "guidelines": ["한 쪽을 넘기지 않는다"],
+      "execution": { "agent": "codex", "model": "gpt-6.2-sol", "effort": "medium" },
+      "permits": ["보고서 폴더에 쓰기"]
+    }
+  ]
+}

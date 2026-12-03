@@ -31,6 +31,7 @@ export {
 } from "./fake-driver.ts";
 export { type PaseoDriverOptions, paseoDriver } from "./paseo-driver.ts";
 export {
+  type CheckResult,
   type Clock,
   type Collected,
   type NewId,
@@ -63,3 +64,9 @@ export type {
   Teammate,
   ToolConnection,
 } from "./types.ts";
+// 시험용 진입점. 다른 모듈의 확인 명령만 시험 전용 데몬을 띄우는 데 쓴다. `npm test`의 테스트와 제품 코드는 부르지 않는다.
+export {
+  openTestDaemon,
+  type TestDaemon,
+  type TestDaemonAgent,
+} from "./verify/test-daemon.ts";

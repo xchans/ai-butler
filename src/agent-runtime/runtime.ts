@@ -154,9 +154,20 @@ export type Runtime = {
    */
   end(assignmentId: string): Promise<readonly string[]>;
   sessions(): Promise<readonly Session[]>;
+  /** 실행 도구에 닿는지와 버전이 맞는지 본다. 던지지 않고 값으로 돌려준다 */
+  check(): Promise<CheckResult>;
   collect(): Promise<readonly Collected[]>;
   acknowledge(ids: readonly string[]): Promise<void>;
 };
+
+/** `check`의 답. 닿으면 `reachable`이 true이고, 아니면 오류 코드와 까닭이다 */
+export type CheckResult =
+  | { readonly reachable: true }
+  | {
+      readonly reachable: false;
+      readonly code: "unreachable" | "version_mismatch";
+      readonly reason: string;
+    };
 
 /** 런타임 안쪽의 주입 지점. 테스트가 정해 둔 지점에서 멈춘 것처럼 만들 때만 쓴다. 공개 계약에 내보내지 않는다. */
 export type RuntimeInternals = {
@@ -622,7 +633,7 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
     const { assignmentId } = input;
     return queue(`assignment:${assignmentId}`, async () => {
       const existing = store.getSession(assignmentId);
-      if (existing === null && store.isEndedUnlaunched(assignmentId)) {
+      if ((existing === null || !existing.launched) && store.isEndedUnlaunched(assignmentId)) {
         throw new RuntimeError(
           "session_closed",
           `배정 ${assignmentId}은 세션을 띄우기 전에 끝냈다. 이 배정으로는 세션을 띄우지 않는다`,
@@ -949,14 +960,14 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
       if (first === null) {
         throw new RuntimeError("session_closed", `배정 ${assignmentId}에는 세션을 띄운 적이 없다`);
       }
-      if (!first.launched) {
-        throw unsettled(first, first.firstInstructionId);
-      }
       if (isClosed(first)) {
         throw new RuntimeError(
           "session_closed",
           `배정 ${assignmentId}의 세션은 ${first.status}이다`,
         );
+      }
+      if (!first.launched) {
+        throw unsettled(first, first.firstInstructionId);
       }
       // 머리의 맞추기. 실패하면 이 호출이 그 오류를 받는다.
       await reconcile(assignmentId);
@@ -974,16 +985,19 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
   /**
    * 세션을 끝낸다. 차례는 이렇다. 아무 데서나 실패하면 그 오류를 던지고, 끝냄으로 적지 않는다(다시 부르면 이어 간다).
    *
-   * 1. 맞춘 뒤 전해졌는지 확정되지 않은 지시가 있으면 `busy`다(대상은 그 지시). 띄웠는지 확정되지 않은 배정도 `busy`다.
+   * 1. 띄웠는지 확정되지 않은 배정이면 실행 도구에서 그 배정의 세션을 찾는다. 있으면 띄운 것으로 확정하고 이어 가고,
+   *    없으면 시도를 지우고 띄운 적 없는 배정처럼 끝낸 것으로 적는다(제출함도 치운다).
    * 2. 실행 중이면 멈춰 달라고 요청하고, 주 실행과 백그라운드 실행이 멎은 것을 정해 둔 시간 안에 확인한다. 확인하지
    *    못하면 `stop_timeout`이다. 실패했거나 잃어버린 세션은 멈추지 않는다.
-   * 3. 실행 도구에서 세션을 지운다.
-   * 4. 제출함의 잠금 안에서 받아 둔 보고를 보관에 옮기고 제출함을 닫는다. 그 뒤로는 보고를 받지 않는다.
-   * 5. 끝냄으로 적는다.
+   * 3. 전해졌는지 확정되지 않은 지시가 있으면 실행 도구에서 전해졌는지 읽어, 전해졌으면 전해진 것으로 적는다. 읽지
+   *    못하면 `unreachable`이고 세션은 그대로다. 실패했거나 잃어버린 세션은 읽지 못하면 전해지지 않은 것으로 둔다.
+   * 4. 실행 도구에서 세션을 지운다.
+   * 5. 제출함의 잠금 안에서 받아 둔 보고를 보관에 옮기고 제출함을 닫는다. 그 뒤로는 보고를 받지 않는다.
+   * 6. 끝냄으로 적는다(전해지지 않은 지시는 지운다).
    */
   async function end(assignmentId: string): Promise<string[]> {
     return queue(`assignment:${assignmentId}`, async () => {
-      const first = store.getSession(assignmentId);
+      let first = store.getSession(assignmentId);
       if (first === null) {
         store.endUnlaunched(assignmentId, now());
         return [];
@@ -992,15 +1006,40 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
         return store.instructionIds(assignmentId);
       }
       if (!first.launched) {
-        throw unsettled(first, first.firstInstructionId);
-      }
-      if (!isClosed(first)) {
-        await reconcile(assignmentId);
-        const pending = store.pendingInstruction(assignmentId);
-        if (pending !== null) {
-          throw unsettled(first, pending.instructionId);
+        const found = await driver.find(assignmentId);
+        if (found === null) {
+          // 세션이 없어도 그 시도의 제출함에 받아 둔 보고(받았다고 답한 것)는 보관에 옮긴 뒤 닫는다.
+          const dir = inboxOf(first);
+          await takeAndClose(dir, (reports) => store.endUnlaunched(assignmentId, now(), reports));
+          await removeInbox(dir);
+          return [];
         }
+        store.finishStart({ assignmentId, sessionRef: found });
+        first = readSession(assignmentId);
+      }
+      const closed = isClosed(first);
+      if (!closed) {
+        await reconcile(assignmentId);
         await stopAndConfirm(first);
+      }
+      const pending = store.pendingInstruction(assignmentId);
+      if (pending !== null) {
+        if (closed) {
+          // 실패했거나 잃어버린 세션은 확정을 기다리지 않는다. 전해진 것을 읽었으면 지우기 전에 확정으로 적되, 상태는
+          // 바꾸지 않는다(지우기가 실패해도 실패·잃어버림이 그대로 남고, 다시 end해도 같은 식별자들이 나온다).
+          const delivered = await driver
+            .delivered(refOf(first), pending.instructionId)
+            .catch(() => false);
+          if (delivered) {
+            store.finishDelivery({
+              assignmentId,
+              instructionId: pending.instructionId,
+              keepStatus: true,
+            });
+          }
+        } else if (await driver.delivered(refOf(first), pending.instructionId)) {
+          store.finishDelivery({ assignmentId, instructionId: pending.instructionId });
+        }
       }
       const row = readSession(assignmentId);
       await driver.remove(refOf(row));
@@ -1014,6 +1053,27 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
       }
       return store.instructionIds(assignmentId);
     });
+  }
+
+  /**
+   * 실행 도구에 닿는지와 버전이 맞는지 본다. 던지지 않는다. `sessions`와 `collect`는 닿지 못해도 보관한 것을 돌려주므로
+   * 닿는지는 이것으로 본다.
+   */
+  async function check(): Promise<CheckResult> {
+    try {
+      await driver.check();
+      return { reachable: true };
+    } catch (error) {
+      const code =
+        error instanceof RuntimeError && error.code === "version_mismatch"
+          ? "version_mismatch"
+          : "unreachable";
+      return {
+        reachable: false,
+        code,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /** 하던 턴을 멈춰 달라고 요청하고 주 실행과 백그라운드 실행이 멎은 것을 확인한다. 이미 멎었으면 요청하지 않는다. */
@@ -1184,6 +1244,11 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
       call(
         () => null,
         () => sessions(),
+      ),
+    check: () =>
+      call(
+        () => null,
+        () => check(),
       ),
     collect: () =>
       call(

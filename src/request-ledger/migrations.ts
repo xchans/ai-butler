@@ -687,6 +687,35 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX plans_by_request ON plans (request_id, created_seq);
     `,
   },
+  {
+    // 사용자의 창구에 진입점의 명령(command)을 더한다(첫 실행 조각 B). 변경 이력의 주체는 JSON이라 그대로이고,
+    // 방향 변경의 창구에만 CHECK가 있어 두 표를 새 CHECK로 다시 만든다. 이름을 바꾸면 외래 키가 따라가므로
+    // 자식 표부터 옮긴다.
+    name: "명령 창구",
+    sql: `
+      ALTER TABLE direction_targets RENAME TO direction_targets_old;
+      ALTER TABLE directions RENAME TO directions_old;
+      CREATE TABLE directions (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES requests (id),
+        task_id TEXT REFERENCES tasks (id),
+        content TEXT NOT NULL,
+        via TEXT NOT NULL CHECK (via IN ('web', 'skill', 'command')),
+        applies_to TEXT CHECK (applies_to IN ('this_request', 'similar_future')),
+        created_at TEXT NOT NULL,
+        created_seq INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE direction_targets (
+        direction_id TEXT NOT NULL REFERENCES directions (id),
+        assignment_id TEXT NOT NULL REFERENCES assignments (id),
+        PRIMARY KEY (direction_id, assignment_id)
+      ) STRICT;
+      INSERT INTO directions SELECT * FROM directions_old;
+      INSERT INTO direction_targets SELECT * FROM direction_targets_old;
+      DROP TABLE direction_targets_old;
+      DROP TABLE directions_old;
+    `,
+  },
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

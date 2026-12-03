@@ -6,8 +6,8 @@ export type Clock = () => Date;
 /** 새 식별자. 테스트에서 고정할 수 있게 원장을 열 때 주입한다. */
 export type NewId = () => string;
 
-/** 사용자가 쓰는 창구. 웹 화면 또는 스킬이다. */
-export type UserSurface = "web" | "skill";
+/** 사용자가 쓰는 창구. 웹 화면, 스킬, 또는 사용자가 진입점의 명령을 직접 부른 것(`command`)이다. */
+export type UserSurface = "web" | "skill" | "command";
 
 /** 쓰기의 주체. 사용자는 창구를, 비서는 쓴 모듈의 이름을 밝힌다. */
 export type Actor =
