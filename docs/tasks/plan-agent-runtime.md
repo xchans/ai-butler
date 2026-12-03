@@ -2,6 +2,8 @@
 
 기준 스펙: [docs/spec/SPEC-agent-runtime.md](../spec/SPEC-agent-runtime.md), [docs/spec/SPEC.md](../spec/SPEC.md). 부르는 쪽의 쓰임은 [docs/spec/SPEC-coordination.md](../spec/SPEC-coordination.md)와 [docs/spec/SPEC-teammates.md](../spec/SPEC-teammates.md)를 참고한다.
 
+> 2026-12-03부터 3단계와 4단계는 이 순서대로 하지 않는다. [첫 실행 계획](plan-first-run.md)의 조각 A가 필요한 것만 먼저 하고, 나머지는 [보강 목록](backlog.md)에 둔다.
+
 ## 개요
 
 AI 팀원의 세션을 실행 도구로 띄우고, 지시를 전하고, 보고와 신호를 배정의 식별자와 함께 돌려주는 모듈을 만든다. 첫 구동기는 Paseo이고 첫 에이전트는 Claude Code다. 작업 20개를 네 단계로 나눈다. 작업의 상세는 [todo-agent-runtime.md](todo-agent-runtime.md)에 있다.
