@@ -138,16 +138,16 @@ function packageViolations(files: readonly { path: string; source: string }[]): 
   return violations;
 }
 
-test("package.json의 실행 의존성은 @getpaseo/client 하나이고 버전이 0.18.1로 고정돼 있다", () => {
+test("package.json의 실행 의존성은 @getpaseo/client 하나이고 버전이 0.18.2로 고정돼 있다", () => {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     dependencies?: Record<string, string>;
   };
-  assert.deepEqual(manifest.dependencies, { [PACKAGE]: "0.18.1" });
+  assert.deepEqual(manifest.dependencies, { [PACKAGE]: "0.18.2" });
   const lock = JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf8")) as {
     packages: Record<string, { version?: string; dependencies?: Record<string, string> }>;
   };
-  assert.deepEqual(lock.packages[""]?.dependencies, { [PACKAGE]: "0.18.1" });
-  assert.equal(lock.packages[`node_modules/${PACKAGE}`]?.version, "0.18.1");
+  assert.deepEqual(lock.packages[""]?.dependencies, { [PACKAGE]: "0.18.2" });
+  assert.equal(lock.packages[`node_modules/${PACKAGE}`]?.version, "0.18.2");
 });
 
 test("src/에서 @getpaseo/client를 import하는 파일은 src/agent-runtime/ 안에만 있고 패키지 루트만 가져온다", () => {

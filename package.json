@@ -19,6 +19,6 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@getpaseo/client": "0.18.1"
+    "@getpaseo/client": "0.18.2"
   }
 }

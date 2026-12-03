@@ -95,6 +95,16 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX entries_pending ON entries (assignment_id) WHERE order_no IS NULL;
     `,
   },
+  {
+    name: "세션을 띄운 적 없이 끝낸 배정",
+    sql: `
+      -- 세션을 띄운 적 없는 배정에 end를 부르면 여기에 적는다. 이 배정으로는 그 뒤에 세션을 띄우지 않는다.
+      CREATE TABLE ended_assignments (
+        assignment_id TEXT PRIMARY KEY,
+        ended_at TEXT NOT NULL
+      ) STRICT;
+    `,
+  },
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

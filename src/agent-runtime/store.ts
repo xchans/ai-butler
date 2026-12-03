@@ -17,6 +17,8 @@ export const STORE_DIR = "agent-runtime";
 export const STORE_FILE = "runtime.sqlite";
 /** SQLite가 보관 파일 옆에 두는 파일의 꼬리 */
 const SIDE_FILES = ["-wal", "-shm", "-journal"];
+/** 닫은 세션의 상태. 이 세션들의 턴은 더 이어지지 않는다 */
+const CLOSED_STATUSES: ReadonlySet<string> = new Set(["ended", "failed", "lost"]);
 
 export type SessionStatus = "running" | "idle" | "ended" | "failed" | "lost";
 
@@ -153,6 +155,17 @@ export type RuntimeStore = {
    * `at`에 내놓을 수 있게 된 것으로 적는다. 한 트랜잭션이다.
    */
   endTurn(assignmentId: string, turn: number, at: string): void;
+  /**
+   * 띄운 세션을 닫는다(끝냄, 실패, 잃어버림). 지금 턴의 끝이 비어 있으면 `at`으로 채우고, 이미 옮긴 질문과 결과에
+   * 내놓을 수 있는 때를 턴과 상관없이 모두 채운다(전해졌는지 확정되지 않은 지시의 턴의 것도. 닫은 세션의 턴은 더
+   * 이어지지 않는다). 끝냄이면 전하는 중인 지시도 지운다(끝낸 세션에는 다시 전하지 않는다). 이미 끝낸 세션은
+   * 바꾸지 않는다. 한 트랜잭션이다.
+   */
+  closeSession(assignmentId: string, status: "ended" | "failed" | "lost", at: string): void;
+  /** 세션을 띄운 적 없는 배정을 끝낸 것으로 적는다. 이미 적었으면 그대로다 */
+  endUnlaunched(assignmentId: string, at: string): void;
+  /** 세션을 띄운 적 없이 끝낸 배정인지 */
+  isEndedUnlaunched(assignmentId: string): boolean;
   /** 그 턴의 보고를 보관에 옮긴 것이 있는지(받아들인 증거) */
   hasReportsIn(assignmentId: string, turn: number): boolean;
   /** 그 턴의 보고 가운데 보관에 옮긴 것의 가장 큰 차례. 없으면 0 */
@@ -595,11 +608,17 @@ export function openStore(options: {
           .prepare("SELECT turn, status, turn_ended_at FROM sessions WHERE assignment_id = ?")
           .get(assignmentId);
         // 질문과 결과는 그 턴이 끝난 때 내놓을 수 있다. 이미 끝난 턴의 것이면 끝난 시각과 받은 시각 가운데 늦은 때다.
+        // 닫은 세션(끝냄, 실패, 잃어버림)의 것은 턴과 상관없이 닫은 때와 받은 시각 가운데 늦은 때다.
+        const closed = session !== undefined && CLOSED_STATUSES.has(String(session.status));
         const readyAt = (report: InboxReport): string | null => {
           if (report.kind === "progress" || session === undefined) {
             return null;
           }
           const turn = Number(session.turn);
+          if (closed) {
+            const ended = session.turn_ended_at as string | null;
+            return ended !== null && ended > report.receivedAt ? ended : report.receivedAt;
+          }
           if (report.turn < turn) {
             return report.receivedAt;
           }
@@ -642,6 +661,41 @@ export function openStore(options: {
           fillEnded(assignmentId, turn, at);
         }
       });
+    },
+
+    closeSession(assignmentId: string, status: "ended" | "failed" | "lost", at: string): void {
+      write(() => {
+        const row = db
+          .prepare(
+            "SELECT turn FROM sessions WHERE assignment_id = ? AND launched = 1 AND status != 'ended'",
+          )
+          .get(assignmentId);
+        if (row === undefined) {
+          return;
+        }
+        db.prepare(
+          "UPDATE sessions SET status = ?, turn_ended_at = COALESCE(turn_ended_at, ?) WHERE assignment_id = ?",
+        ).run(status, at, assignmentId);
+        fillEnded(assignmentId, Number.MAX_SAFE_INTEGER, at);
+        if (status === "ended") {
+          db.prepare("DELETE FROM pending_instructions WHERE assignment_id = ?").run(assignmentId);
+        }
+      });
+    },
+
+    endUnlaunched(assignmentId: string, at: string): void {
+      write(() => {
+        db.prepare(
+          "INSERT OR IGNORE INTO ended_assignments (assignment_id, ended_at) VALUES (?, ?)",
+        ).run(assignmentId, at);
+      });
+    },
+
+    isEndedUnlaunched(assignmentId: string): boolean {
+      return (
+        db.prepare("SELECT 1 FROM ended_assignments WHERE assignment_id = ?").get(assignmentId) !==
+        undefined
+      );
     },
 
     hasReportsIn(assignmentId: string, turn: number): boolean {

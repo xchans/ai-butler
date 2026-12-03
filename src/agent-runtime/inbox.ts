@@ -407,6 +407,21 @@ export async function closeInbox(dir: string): Promise<void> {
   });
 }
 
+/**
+ * 받아 둔 보고를 넘긴 뒤 제출함을 닫는다. 읽기, `take`, 닫기를 한 잠금 안에서 하므로 그 사이에 보고 도구가 받아들인
+ * 보고는 없다. `take`가 던지면 닫지 않는다. 런타임이 세션을 끝낼 때 부른다. 다시 불러도 된다.
+ */
+export async function takeAndClose<T>(
+  dir: string,
+  take: (reports: readonly InboxReport[]) => T,
+): Promise<T> {
+  return withLock(dir, async () => {
+    const taken = take(await readReports(dir));
+    await writeAtomic(dir, CLOSED_FILE, "");
+    return taken;
+  });
+}
+
 /** 그 턴에 질문이나 결과를 이미 받았는지. 표식이나, 그 턴의 질문·결과 보고 파일 가운데 하나라도 있으면 받은 것이다. */
 function finalTaken(turn: number, names: readonly string[]): boolean {
   if (names.includes(finalName(turn))) {

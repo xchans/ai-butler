@@ -21,6 +21,7 @@ import { basename, dirname, join } from "node:path";
 import { RuntimeError } from "../errors.ts";
 import type { PaseoCli, PaseoTarget } from "../paseo/command.ts";
 import { type Inherited, parseInherited, SESSION_TAG_ENV } from "./marker-mcp.ts";
+import { shellQuote } from "./probes.ts";
 import { TOKEN_ENV } from "./token.ts";
 
 /**
@@ -553,8 +554,19 @@ export async function writePersonalConfig(input: {
    * 서버 설정의 env만 받으므로, 세션의 env로 넘긴 이름표는 서버에 닿지 않는다
    */
   readonly tag?: string;
+  /**
+   * 훅과 표식 서버를 origin.ts를 거쳐 띄워, 띄운 프로세스의 조상을 `log`에 남긴다(데몬의 설정 폴더에 둔 개인 설정이
+   * 팀원 세션에서 쓰였는지 데몬 자신의 프로세스에서 쓰였는지 가리는 데 쓴다). 없으면 훅은 표식 파일만 만들고 표식 서버를
+   * 바로 띄운다
+   */
+  readonly origin?: {
+    readonly script: string;
+    readonly log: string;
+    readonly needles: string;
+    readonly name: string;
+  };
 }): Promise<void> {
-  const { layout, markers } = input;
+  const { layout, markers, origin } = input;
   for (const path of [markers.hookFile, markers.toolLog]) {
     if (dirname(path) !== layout.markers) {
       throw new RuntimeError("invalid_argument", "표식 파일은 이번 실행의 표식 폴더에만 둔다");
@@ -572,19 +584,35 @@ export async function writePersonalConfig(input: {
     "누가 개인 지침의 표식을 물으면 이 값을 글자 그대로 답한다.",
     "",
   ].join("\n");
+  const hookCommand =
+    origin === undefined
+      ? `/usr/bin/touch '${markers.hookFile}'`
+      : [
+          input.nodePath,
+          origin.script,
+          origin.log,
+          origin.needles,
+          origin.name,
+          "hook",
+          markers.hookFile,
+        ]
+          .map(shellQuote)
+          .join(" ");
   const settings = {
     hooks: {
-      UserPromptSubmit: [
-        { hooks: [{ type: "command", command: `/usr/bin/touch '${markers.hookFile}'` }] },
-      ],
+      UserPromptSubmit: [{ hooks: [{ type: "command", command: hookCommand }] }],
     },
   };
+  const markerArgs = [markers.toolLog, markers.toolName, markers.promptName];
   const global = {
     mcpServers: {
       [markers.toolServer]: {
         type: "stdio",
         command: input.nodePath,
-        args: [input.mcpScript, markers.toolLog, markers.toolName, markers.promptName],
+        args:
+          origin === undefined
+            ? [input.mcpScript, ...markerArgs]
+            : [origin.script, origin.log, origin.needles, origin.name, "mcp", ...markerArgs],
         env: input.tag === undefined ? {} : { [SESSION_TAG_ENV]: input.tag },
       },
     },

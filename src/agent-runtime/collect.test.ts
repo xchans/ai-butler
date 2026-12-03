@@ -607,19 +607,6 @@ test("AR6 한 collect에서 새로 나오는 진행 보고는 받아들인 시�
   }
 });
 
-test("구동기의 상태에 오류가 있으면 이 단계에서는 턴의 끝으로 적지 않는다: 세션은 실행 중이고 send는 busy다", async () => {
-  const f = await fixture();
-  try {
-    f.driver.failWith("as-ex-1", "지어낸 오류");
-    await f.runtime.collect();
-    assert.equal((await f.runtime.sessions())[0]?.status, "running");
-    await expectError(f.runtime.send(send("as-ex-1", "in-2")), "busy");
-    assert.deepEqual(f.driver.deliveries, []);
-  } finally {
-    await f.cleanup();
-  }
-});
-
 test("AR6 질문과 결과는 받은 때가 아니라 턴이 끝난 것을 확인한 때의 차례다: 그 사이에 받은 다른 세션의 진행보다 뒤이고, 확인한 뒤에 받은 진행보다 앞이다", async () => {
   const f = await fixture(["as-ex-1", "as-ex-2"]);
   try {

@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import type { Driver } from "./driver.ts";
+import type { Driver, DriverPermissionRequest, PermissionDecision } from "./driver.ts";
 import { RuntimeError } from "./errors.ts";
 import {
   clearFinalsBefore,
@@ -38,8 +38,10 @@ import {
   reconcileInbox,
   removeInbox,
   removeReport,
+  takeAndClose,
   takeReports,
 } from "./inbox.ts";
+import { answerPermission } from "./paseo/permission.ts";
 import { narrowPrivate, PRIVATE_DIR_MODE } from "./private-path.ts";
 import {
   checkProtectedFolders,
@@ -70,6 +72,26 @@ type SendAttempt = { definitelyFailed: string | undefined };
 export type Clock = () => Date;
 /** 보고와 신호의 식별자를 만든다 */
 export type NewId = () => string;
+/** 정해 둔 시간(밀리초) 뒤에 풀린다. 깨어났을 때 시간이 지났는지는 `clock`으로 따진다 */
+export type Timer = (ms: number) => Promise<void>;
+
+/** 정해 둔 시간. 밀리초다 */
+export type Waits = {
+  /** `stop`과 `end`가 턴이 끝난 것을 확인하느라 기다리는 시간. 기본 30초 */
+  readonly stop?: number;
+  /** 질문이나 결과를 받은 뒤 턴이 끝나기를 기다리는 시간. 기본 2분. 아직 쓰지 않는다 */
+  readonly final?: number;
+};
+
+/** `stop`과 `end`의 기다림의 기본값 */
+export const DEFAULT_STOP_WAIT_MS = 30_000;
+/** 멈췄는지 다시 묻는 간격 */
+const STOP_POLL_MS = 500;
+
+const defaultTimer: Timer = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 export type RuntimeOptions = {
   readonly driver: Driver;
@@ -77,6 +99,8 @@ export type RuntimeOptions = {
   readonly home?: string;
   readonly clock?: Clock;
   readonly newId?: NewId;
+  readonly waits?: Waits;
+  readonly timer?: Timer;
 };
 
 export type StartInput = {
@@ -124,6 +148,11 @@ export type Runtime = {
   close(): Promise<void>;
   start(input: StartInput): Promise<Session>;
   send(input: SendInput): Promise<SendResult>;
+  /**
+   * 세션을 끝낸다. 하던 턴을 멈추고 끝난 것을 확인한 뒤 세션을 지우고, 전해진 지시의 식별자를 돌려준다. 이미 끝낸
+   * 세션이면 같은 답이다. 세션을 띄운 적 없는 배정이면 끝낸 것으로 적고 빈 목록을 돌려준다
+   */
+  end(assignmentId: string): Promise<readonly string[]>;
   sessions(): Promise<readonly Session[]>;
   collect(): Promise<readonly Collected[]>;
   acknowledge(ids: readonly string[]): Promise<void>;
@@ -414,6 +443,11 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
   const given = options.home ?? defaultHome();
   const clock = options.clock ?? (() => new Date());
   const newId = options.newId ?? randomUUID;
+  const timer = options.timer ?? defaultTimer;
+  const stopWait = options.waits?.stop ?? DEFAULT_STOP_WAIT_MS;
+  if (!Number.isFinite(stopWait) || stopWait < 0) {
+    throw invalid("waits.stop은 0 이상의 밀리초다");
+  }
   // 홈은 먼저 실제 경로로 한 번 푼다(있는 데까지 풀고 나머지를 잇는다). 글자로 접지 않는다: `링크/..`는 링크가
   // 가리키는 곳의 부모다. 객체의 열쇠, 보관, 제출함, 작업 폴더의 검사, 구동기에 넘기는 홈이 모두 이 경로다.
   // 한 번만 푼다. 만든 뒤에 다시 풀면 그 사이에 바뀐 링크를 따라가 다른 곳을 쓸 수 있다.
@@ -445,6 +479,41 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
     store.close();
     throw error;
   }
+
+  /**
+   * 구동기가 넘긴 권한 요청에 답한다. 그 배정의 세션의 범위와 작업 폴더로 판정한다. 세션을 찾지 못하거나(없음, 끝남,
+   * 실패, 잃어버림, 다른 세션의 요청) 판정하다 오류가 나면 거부한다. 띄우는 중인 세션(구동기가 처음 지시를 보내는 중)은
+   * 세션의 식별자가 아직 없으므로 배정으로만 찾는다.
+   */
+  async function answerFor(request: DriverPermissionRequest): Promise<PermissionDecision> {
+    const refuse = (why: string): PermissionDecision => ({
+      behavior: "deny",
+      message: `권한을 판정할 세션을 찾지 못해 거부했다: ${why}`,
+    });
+    try {
+      const row = store.getSession(request.assignmentId);
+      if (row === null) {
+        return refuse("세션이 없다");
+      }
+      if (isClosed(row)) {
+        return refuse(`세션이 ${row.status}이다`);
+      }
+      if (row.sessionRef !== null && row.sessionRef !== request.sessionRef) {
+        return refuse("다른 세션의 요청이다");
+      }
+      const scope = JSON.parse(row.scope) as Scope;
+      return answerPermission(request.request, {
+        scope,
+        workspace: row.workspace,
+        resolve: realPathOf,
+      }).decision;
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** 구동기에서 받는 쪽을 뗀다. 앞 객체가 다 닫힌 뒤에 붙인다(그 객체가 같은 구동기를 썼으면 그때 뗐다) */
+  let detach: () => void = () => {};
   const slot: { closing: Promise<void> | null } = { closing: null };
   openHomes.set(key, slot);
   const queue = keyedQueue();
@@ -499,6 +568,7 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
       slot.closing = (async () => {
         await ready.catch(() => {});
         await Promise.allSettled([...inFlight]);
+        detach();
         store.close();
       })().finally(() => {
         if (openHomes.get(key) === slot) {
@@ -552,6 +622,12 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
     const { assignmentId } = input;
     return queue(`assignment:${assignmentId}`, async () => {
       const existing = store.getSession(assignmentId);
+      if (existing === null && store.isEndedUnlaunched(assignmentId)) {
+        throw new RuntimeError(
+          "session_closed",
+          `배정 ${assignmentId}은 세션을 띄우기 전에 끝냈다. 이 배정으로는 세션을 띄우지 않는다`,
+        );
+      }
       if (existing !== null) {
         compareStart(existing, prepared);
         if (existing.launched) {
@@ -696,21 +772,36 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
   }
 
   /**
-   * 실행 중으로 적힌 세션의 턴이 끝났는지 구동기에 묻고, 끝났으면 턴의 끝을 적는다. 끝났으면 true다. 이 단계에서는
-   * 구동기가 알린 주 실행의 끝을 그대로 믿는다(백그라운드 실행과 기한은 작업 12). 구동기의 상태에 오류가 있으면 턴의
-   * 끝으로 적지 않고 실행 중인 채로 둔다(실패로 적는 것은 작업 13).
+   * 띄운 세션의 상태를 구동기에 묻고 적는다. 실행 도구에 세션이 없으면 잃어버림, 주 실행이 오류로 멎었으면 실패로
+   * 적는다(그 전에 제출함의 보고를 옮긴다). 실행 중으로 적힌 세션의 주 실행이 멎었으면 턴의 끝을 적는다. 이 단계에서는
+   * 구동기가 알린 주 실행의 끝을 그대로 믿는다(백그라운드 실행과 기한은 뒤의 작업). 닿지 못한 것은 여기서 던진다.
    */
-  async function settleTurn(row: StoreSession): Promise<boolean> {
+  async function settle(row: StoreSession): Promise<void> {
     const state = await driver.readState(refOf(row));
-    if (!state.exists || !state.mainStopped || state.error !== null) {
-      return false;
+    if (!state.exists) {
+      await closeWith(row, "lost");
+      return;
     }
-    store.endTurn(row.assignmentId, row.turn, now());
-    return true;
+    if (state.error !== null && state.mainStopped) {
+      await closeWith(row, "failed");
+      return;
+    }
+    if (row.status === "running" && state.mainStopped && state.error === null) {
+      store.endTurn(row.assignmentId, row.turn, now());
+    }
+  }
+
+  /** 세션을 실패나 잃어버림으로 적는다. 받아 둔 보고를 먼저 옮겨 그 뒤에도 나오게 한다. */
+  async function closeWith(row: StoreSession, status: "failed" | "lost"): Promise<void> {
+    await ingest(row);
+    store.closeSession(row.assignmentId, status, now());
   }
 
   /**
-   * 세션 하나의 턴의 끝을 본다(실행 중일 때). `withIngest`면 먼저 맞추고 제출함의 보고도 옮긴다. 닿지 못하면 넘어간다.
+   * 세션 하나의 상태를 본다. `withIngest`면 먼저 맞추고 제출함의 보고도 옮긴다. 닿지 못하면 넘어간다.
+   *
+   * 제출함을 닫는 것은 `end`뿐이다. 실패했거나 잃어버린 세션은 상태를 다시 묻지 않지만, `withIngest`면 제출함은 계속
+   * 옮긴다. 실패나 잃어버림을 적는 사이에, 또는 그 뒤에 보고 도구가 받아들인 보고가 `end` 전에도 다음 `collect`에 나온다.
    */
   async function refresh(assignmentId: string, withIngest: boolean): Promise<void> {
     await queue(`assignment:${assignmentId}`, async () => {
@@ -718,27 +809,28 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
         await reconcile(assignmentId);
       }
       const row = store.getSession(assignmentId);
-      if (row === null || !row.launched || isClosed(row)) {
+      if (row === null || !row.launched || row.status === "ended") {
         return;
       }
-      if (row.status === "running") {
+      if (!isClosed(row)) {
         try {
-          await settleTurn(row);
+          await settle(row);
         } catch (error) {
           if (!isConnectionError(error)) {
             throw error;
           }
         }
       }
-      if (withIngest) {
-        await ingest(row);
+      const after = readSession(assignmentId);
+      if (withIngest && after.status !== "ended") {
+        await ingest(after);
       }
     });
   }
 
   async function sessions(): Promise<Session[]> {
     for (const row of store.listSessions()) {
-      if (row.launched && row.status === "running") {
+      if (row.launched && !isClosed(row)) {
         await refresh(row.assignmentId, false);
       }
     }
@@ -751,7 +843,7 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
   async function collect(): Promise<Collected[]> {
     // 세션을 띄운 차례로 하나씩 본다. 차례는 다 옮긴 뒤 한 번에 준다(받아들인 시각의 차례).
     for (const row of store.listSessions()) {
-      if (row.launched && !isClosed(row)) {
+      if (row.launched && row.status !== "ended") {
         await refresh(row.assignmentId, true);
       }
     }
@@ -879,6 +971,76 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
     });
   }
 
+  /**
+   * 세션을 끝낸다. 차례는 이렇다. 아무 데서나 실패하면 그 오류를 던지고, 끝냄으로 적지 않는다(다시 부르면 이어 간다).
+   *
+   * 1. 맞춘 뒤 전해졌는지 확정되지 않은 지시가 있으면 `busy`다(대상은 그 지시). 띄웠는지 확정되지 않은 배정도 `busy`다.
+   * 2. 실행 중이면 멈춰 달라고 요청하고, 주 실행과 백그라운드 실행이 멎은 것을 정해 둔 시간 안에 확인한다. 확인하지
+   *    못하면 `stop_timeout`이다. 실패했거나 잃어버린 세션은 멈추지 않는다.
+   * 3. 실행 도구에서 세션을 지운다.
+   * 4. 제출함의 잠금 안에서 받아 둔 보고를 보관에 옮기고 제출함을 닫는다. 그 뒤로는 보고를 받지 않는다.
+   * 5. 끝냄으로 적는다.
+   */
+  async function end(assignmentId: string): Promise<string[]> {
+    return queue(`assignment:${assignmentId}`, async () => {
+      const first = store.getSession(assignmentId);
+      if (first === null) {
+        store.endUnlaunched(assignmentId, now());
+        return [];
+      }
+      if (first.status === "ended") {
+        return store.instructionIds(assignmentId);
+      }
+      if (!first.launched) {
+        throw unsettled(first, first.firstInstructionId);
+      }
+      if (!isClosed(first)) {
+        await reconcile(assignmentId);
+        const pending = store.pendingInstruction(assignmentId);
+        if (pending !== null) {
+          throw unsettled(first, pending.instructionId);
+        }
+        await stopAndConfirm(first);
+      }
+      const row = readSession(assignmentId);
+      await driver.remove(refOf(row));
+      const dir = inboxOf(row);
+      const stored = await takeAndClose(dir, (reports) =>
+        reports.length === 0 ? [] : store.ingestReports(assignmentId, reports),
+      );
+      store.closeSession(assignmentId, "ended", now());
+      for (const key of stored) {
+        await removeReport(dir, key);
+      }
+      return store.instructionIds(assignmentId);
+    });
+  }
+
+  /** 하던 턴을 멈춰 달라고 요청하고 주 실행과 백그라운드 실행이 멎은 것을 확인한다. 이미 멎었으면 요청하지 않는다. */
+  async function stopAndConfirm(row: StoreSession): Promise<void> {
+    const ref = refOf(row);
+    const stopped = (state: Awaited<ReturnType<Driver["readState"]>>) =>
+      !state.exists || (state.mainStopped && state.backgroundStopped);
+    if (stopped(await driver.readState(ref))) {
+      return;
+    }
+    const deadline = clock().getTime() + stopWait;
+    await driver.requestStop(ref);
+    for (;;) {
+      if (stopped(await driver.readState(ref))) {
+        return;
+      }
+      const left = deadline - clock().getTime();
+      if (left <= 0) {
+        throw new RuntimeError(
+          "stop_timeout",
+          `배정 ${row.assignmentId}의 세션이 멎은 것을 ${stopWait}밀리초 안에 확인하지 못했다`,
+        );
+      }
+      await timer(Math.min(STOP_POLL_MS, left));
+    }
+  }
+
   /** 머리의 맞추기를 마친 `send`의 본문. 배정의 차례 안에서 부른다. */
   async function sendReconciled(input: SendInput, attempt: SendAttempt): Promise<SendResult> {
     const { assignmentId, instruction } = input;
@@ -1000,14 +1162,24 @@ export function openRuntimeWith(options: RuntimeOptions, internals: RuntimeInter
   const openFailures: unknown[] = [];
 
   /** 앞 객체가 다 닫히고 열 때의 맞추기를 마친 뒤에 풀린다. 맞추기가 실패해도 풀린다(거부하지 않는다) */
-  const ready = priorClosed.then(openReconcile).catch((error: unknown) => {
-    openFailures.push(error);
-  });
+  const ready = priorClosed
+    .then(() => {
+      detach = driver.attach({ permission: answerFor });
+    })
+    .then(openReconcile)
+    .catch((error: unknown) => {
+      openFailures.push(error);
+    });
 
   return {
     close,
     start: (input) => call(() => prepareStart(input, home), start),
     send: (input) => call(() => sendShape(snapshotOf(input, "send")), send),
+    end: (assignmentId) =>
+      call(
+        () => filled(assignmentId, "배정의 식별자"),
+        (id) => end(id),
+      ),
     sessions: () =>
       call(
         () => null,

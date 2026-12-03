@@ -137,7 +137,8 @@ export function logLine(
   return `${now.toISOString()} ${method} ${tag}${env}\n`;
 }
 
-function main(argv: readonly string[]): void {
+/** 표식 서버를 돈다. 인자는 `<기록 파일> <도구 이름> <프롬프트 이름>`이다. origin.ts가 기록한 뒤 이어 부른다 */
+export function main(argv: readonly string[]): void {
   const [logFile, toolName, promptName] = argv;
   if (!logFile || !toolName || !promptName) {
     process.stderr.write("쓰는 법: node marker-mcp.ts <기록 파일> <도구 이름> <프롬프트 이름>\n");

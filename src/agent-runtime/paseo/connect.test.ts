@@ -94,20 +94,20 @@ function isCode(code: string): (error: unknown) => boolean {
 
 const URL_A = "ws://127.0.0.1:47001/ws";
 const SAME: FakeDaemon = {
-  status: { version: "0.18.1", serverId: "srv-ex-0001" },
+  status: { version: "0.18.2", serverId: "srv-ex-0001" },
   reachable: true,
   sdkServerId: "srv-ex-0001",
 };
 
-test("정해 둔 버전은 @getpaseo/client의 고정 버전과 같은 0.18.1이다", () => {
-  assert.equal(PASEO_VERSION, "0.18.1");
+test("정해 둔 버전은 @getpaseo/client의 고정 버전과 같은 0.18.2이다", () => {
+  assert.equal(PASEO_VERSION, "0.18.2");
 });
 
 test("버전과 서버 식별자가 맞는 데몬에는 연결을 내주고, 그 연결로 세션을 만들고 지시를 보낼 수 있다", async () => {
   const { transport, record } = fakeTransport(SAME);
-  const connection = await connectPaseo({ url: URL_A, version: "0.18.1" }, transport);
+  const connection = await connectPaseo({ url: URL_A, version: "0.18.2" }, transport);
   assert.equal(connection.url, URL_A);
-  assert.equal(connection.version, "0.18.1");
+  assert.equal(connection.version, "0.18.2");
   assert.equal(connection.serverId, "srv-ex-0001");
   connection.client.createAgent();
   connection.client.sendInstruction();
@@ -143,15 +143,15 @@ test("연결부는 인자로 받은 주소에 연결하고 인자로 받은 버�
 test("버전이 다른 데몬에는 SDK로 연결하지 않고, 세션을 만들거나 지시를 보내기 전에 version_mismatch를 낸다", async () => {
   const { transport, record } = fakeTransport({
     ...SAME,
-    status: { version: "0.18.2", serverId: "srv-ex-0001" },
+    status: { version: "0.18.1", serverId: "srv-ex-0001" },
   });
   await assert.rejects(
-    connectThenWork(transport, URL_A, "0.18.1"),
+    connectThenWork(transport, URL_A, "0.18.2"),
     (error: unknown) =>
       isCode("version_mismatch")(error) &&
       error instanceof Error &&
-      error.message.includes("0.18.2") &&
-      error.message.includes("0.18.1"),
+      error.message.includes("0.18.1") &&
+      error.message.includes("0.18.2"),
   );
   assert.deepEqual(record.steps, [`status ${URL_A}`]);
   assert.deepEqual(record.clientCalls, []);
@@ -162,7 +162,7 @@ test("버전을 읽는 명령이 실패하면 unreachable을 내고 SDK로 연�
     ...SAME,
     status: new Error("paseo daemon status 명령이 코드 1로 끝났다"),
   });
-  await assert.rejects(connectThenWork(transport, URL_A, "0.18.1"), isCode("unreachable"));
+  await assert.rejects(connectThenWork(transport, URL_A, "0.18.2"), isCode("unreachable"));
   assert.deepEqual(record.steps, [`status ${URL_A}`]);
   assert.deepEqual(record.clientCalls, []);
 });
@@ -170,7 +170,7 @@ test("버전을 읽는 명령이 실패하면 unreachable을 내고 SDK로 연�
 test("SDK로 닿지 않는 데몬에는 unreachable을 내고 세션을 만들거나 지시를 보내지 않는다", async () => {
   const { transport, record } = fakeTransport({ ...SAME, reachable: false });
   await assert.rejects(
-    connectThenWork(transport, URL_A, "0.18.1"),
+    connectThenWork(transport, URL_A, "0.18.2"),
     (error: unknown) =>
       isCode("unreachable")(error) && error instanceof Error && error.message.includes(URL_A),
   );
@@ -180,14 +180,14 @@ test("SDK로 닿지 않는 데몬에는 unreachable을 내고 세션을 만들�
 
 test("SDK가 연결한 데몬의 서버 식별자가 버전을 읽은 데몬과 다르면 unreachable을 내고 연결을 닫는다", async () => {
   const { transport, record } = fakeTransport({ ...SAME, sdkServerId: "srv-ex-other" });
-  await assert.rejects(connectThenWork(transport, URL_A, "0.18.1"), isCode("unreachable"));
+  await assert.rejects(connectThenWork(transport, URL_A, "0.18.2"), isCode("unreachable"));
   assert.deepEqual(record.steps, [`status ${URL_A}`, `open ${URL_A}`, "serverId", "close"]);
   assert.deepEqual(record.clientCalls, []);
 });
 
 test("SDK로 서버 식별자를 읽지 못하면 unreachable을 내고 연결을 닫는다", async () => {
   const { transport, record } = fakeTransport({ ...SAME, sdkServerId: new Error("timeout") });
-  await assert.rejects(connectThenWork(transport, URL_A, "0.18.1"), isCode("unreachable"));
+  await assert.rejects(connectThenWork(transport, URL_A, "0.18.2"), isCode("unreachable"));
   assert.equal(record.steps.at(-1), "close");
   assert.deepEqual(record.clientCalls, []);
 });
@@ -195,8 +195,8 @@ test("SDK로 서버 식별자를 읽지 못하면 unreachable을 내고 연결�
 test("주소나 정해 둔 버전이 비어 있으면 invalid_argument를 내고 데몬에 닿지 않는다", async () => {
   const { transport, record } = fakeTransport(SAME);
   for (const input of [
-    { url: "", version: "0.18.1" },
-    { url: "  ", version: "0.18.1" },
+    { url: "", version: "0.18.2" },
+    { url: "  ", version: "0.18.2" },
     { url: URL_A, version: "" },
   ]) {
     await assert.rejects(connectPaseo(input, transport), isCode("invalid_argument"));
@@ -205,15 +205,15 @@ test("주소나 정해 둔 버전이 비어 있으면 invalid_argument를 내고
 });
 
 test("상태 출력에서 데몬의 버전과 서버 식별자를 꺼내고, 없으면 던진다", () => {
-  assert.deepEqual(identityOfStatus({ daemonVersion: "0.18.1", serverId: "srv-ex-0001" }), {
-    version: "0.18.1",
+  assert.deepEqual(identityOfStatus({ daemonVersion: "0.18.2", serverId: "srv-ex-0001" }), {
+    version: "0.18.2",
     serverId: "srv-ex-0001",
   });
   for (const status of [
     null,
     "text",
     {},
-    { daemonVersion: "0.18.1" },
+    { daemonVersion: "0.18.2" },
     { serverId: "srv-ex-0001" },
     { daemonVersion: 18, serverId: "srv-ex-0001" },
     { daemonVersion: "", serverId: "srv-ex-0001" },
@@ -240,11 +240,11 @@ function fakeCli(result: CommandResult): { cli: PaseoCli; calls: string[][] } {
 test("실제 전송은 버전을 paseo daemon status --host <host:port> --json으로 읽는다", async () => {
   const { cli, calls } = fakeCli({
     exitCode: 0,
-    stdout: JSON.stringify({ daemonVersion: "0.18.1", serverId: "srv-ex-0009", host: "x" }),
+    stdout: JSON.stringify({ daemonVersion: "0.18.2", serverId: "srv-ex-0009", host: "x" }),
     stderr: "",
   });
   const identity = await paseoTransport(cli).readStatus("ws://127.0.0.1:47009/ws");
-  assert.deepEqual(identity, { version: "0.18.1", serverId: "srv-ex-0009" });
+  assert.deepEqual(identity, { version: "0.18.2", serverId: "srv-ex-0009" });
   assert.deepEqual(calls, [
     ["/ex/bin/paseo", "daemon", "status", "--json", "--host", "127.0.0.1:47009"],
   ]);
@@ -259,7 +259,7 @@ test("버전을 읽는 명령이 0이 아닌 코드로 끝나거나 출력이 JS
   ]) {
     const { cli } = fakeCli(result);
     await assert.rejects(
-      connectPaseo({ url: URL_A, version: "0.18.1" }, paseoTransport(cli)),
+      connectPaseo({ url: URL_A, version: "0.18.2" }, paseoTransport(cli)),
       isCode("unreachable"),
       JSON.stringify(result),
     );

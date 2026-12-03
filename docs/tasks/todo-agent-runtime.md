@@ -13,7 +13,7 @@
 - [x] **작업 1: 모듈 뼈대와 Paseo 연결**
   - 설명: 모듈 폴더와 오류, 타입을 만들고, `@getpaseo/client`로 데몬에 연결해 버전을 확인하는 연결부를 만든다. 이 작업은 실제 세션을 띄우지 않는다.
   - 완료 조건:
-    - `package.json`의 실행 의존성이 `@getpaseo/client` 하나이고 버전이 `0.18.1`로 고정돼 있다. `src/`에서 이 패키지를 import하는 파일이 `src/agent-runtime/` 안에만 있음을 테스트가 확인한다.
+    - `package.json`의 실행 의존성이 `@getpaseo/client` 하나이고 버전이 `0.18.2`로 고정돼 있다(2026-12-03에 `0.18.1`에서 올렸다). `src/`에서 이 패키지를 import하는 파일이 `src/agent-runtime/` 안에만 있음을 테스트가 확인한다.
     - `RuntimeError`의 코드가 스펙의 오류 표와 같다(`invalid_argument` 포함). 권한 범위, 실행 설정, 보고, 보고 근거, 신호의 타입이 스펙의 용어 대응표와 같은 이름이다.
     - 연결부가 주소와 정해 둔 버전을 인자로 받는다. 버전이 다른 데몬에는 세션을 만들거나 지시를 보내기 전에 `version_mismatch`를, 닿지 않으면 `unreachable`을 낸다. 주입한 가짜 전송으로 테스트한다.
   - 확인: `node --test "src/agent-runtime/**/*.test.ts"`

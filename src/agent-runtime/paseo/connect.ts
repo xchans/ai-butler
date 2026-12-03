@@ -1,7 +1,7 @@
 // Paseo 데몬에 연결하는 부분. 연결한 데몬의 버전이 정해 둔 것과 같은지 확인한 뒤에만 연결을 내준다.
 // 세션을 만들거나 지시를 보내는 일은 이 연결로만 하므로, 버전이 다른 데몬에는 그 일이 일어나지 않는다.
 //
-// `@getpaseo/client` 0.18.1의 패키지 루트에는 데몬의 버전을 읽는 기능이 없다(서버 정보는 internal의 DaemonClient에만
+// `@getpaseo/client` 0.18.2의 패키지 루트에는 데몬의 버전을 읽는 기능이 없다(서버 정보는 internal의 DaemonClient에만
 // 있다). 그래서 버전은 `paseo daemon status --host <주소> --json`의 daemonVersion으로 먼저 읽고, 버전이 같을 때만
 // SDK로 연결한다. 명령이 본 데몬과 SDK가 연결한 데몬이 같은지는 서버 식별자로 확인한다(SDK는 hosts.list().self.serverId).
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
@@ -9,7 +9,7 @@ import { RuntimeError } from "../errors.ts";
 import { hostOfUrl, type PaseoCli, runPaseoJson } from "./command.ts";
 
 /** 이 모듈이 정해 둔 Paseo의 버전. `@getpaseo/client`의 버전과 같고, 데몬도 이 버전이어야 한다. */
-export const PASEO_VERSION = "0.18.1";
+export const PASEO_VERSION = "0.18.2";
 
 /** 데몬이 스스로 밝힌 것. */
 export type DaemonIdentity = {

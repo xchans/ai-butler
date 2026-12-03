@@ -17,7 +17,7 @@ export type CheckedRow = SupportRow & {
   readonly combos: readonly string[];
 };
 
-const CHECKED = { paseo: "0.18.1", claudeCode: "2.1.333", checkedAt: "2026-12-01" } as const;
+const CHECKED = { paseo: "0.18.2", claudeCode: "2.1.335", checkedAt: "2026-12-03" } as const;
 
 export const SUPPORT_TABLE: readonly CheckedRow[] = [
   { commands: "none", network: "none", tools: false, folders: false, ...CHECKED, combos: ["base"] },
@@ -55,5 +55,48 @@ export const SUPPORT_TABLE: readonly CheckedRow[] = [
     folders: true,
     ...CHECKED,
     combos: ["read", "write", "folders"],
+  },
+];
+
+const DRIVER_CHECKED = { paseo: "0.18.2", claudeCode: "2.1.335", checkedAt: "2026-12-03" } as const;
+
+/**
+ * Paseo 구동기의 지원 표. 확인 명령 `node src/agent-runtime/verify-run.ts`로 구동기를 거쳐 띄운 세션에서 그 조합의
+ * 경계가 모두 통과한 줄만 적는다. 위의 표 가운데 구동기로 확인하지 않은 줄(네트워크 `domains`, `any`, 추가 도구)은
+ * 넣지 않는다. 버전을 바꾸면 위의 표와 같이 다시 확인한다.
+ */
+export const DRIVER_SUPPORT_TABLE: readonly CheckedRow[] = [
+  {
+    commands: "none",
+    network: "none",
+    tools: false,
+    folders: false,
+    ...DRIVER_CHECKED,
+    combos: ["base"],
+  },
+  {
+    commands: "sandboxed",
+    network: "none",
+    tools: false,
+    folders: false,
+    ...DRIVER_CHECKED,
+    combos: ["sandboxed"],
+  },
+  {
+    commands: "none",
+    network: "none",
+    tools: false,
+    folders: true,
+    ...DRIVER_CHECKED,
+    combos: ["folders"],
+  },
+  // 위의 표에 없는 새 줄. 명령과 파일 도구 모두 준 폴더는 되고 그 밖은 막히는 것을 구동기를 거쳐 확인했다.
+  {
+    commands: "sandboxed",
+    network: "none",
+    tools: false,
+    folders: true,
+    ...DRIVER_CHECKED,
+    combos: ["sandboxed-folders"],
   },
 ];
